@@ -15,6 +15,7 @@ is upstream's.
 | Dark theme by default | `web/selkies-dashboard/src/App.tsx` |
 | Stream figures strip on by default, small and translucent | `src/state/dashboard.tsx`, `goirl-theme.css` |
 | Stream capped at 2560x1600 and scaled up to fill larger windows: the NVIDIA driver caps a headless T4's X screen there, and upstream's resize fails beyond it | `web/selkies-web-core/lib/stream-density.ts`, `selkies-ws-core.ts` (`handleResizeUI`), `selkies-wr-core.ts` |
+| Sidebar 320px wide (upstream 280px); a small "Powered by Selkies" credit in place of upstream's paper link | `goirl-theme.css`, `src/panels/shortcuts.tsx` (`CreditLink`), `src/layouts/sidebar/index.tsx`, `src/panels/toolbox.tsx` |
 | Icons, manifest, page title, release packaging | `goirl/build-web.sh`, `goirl/brand/`, `.github/workflows/goirl-web.yaml` |
 
 The server side is set by the image, not built in: `SELKIES_UI_TITLE="goIRL Desktop"`,

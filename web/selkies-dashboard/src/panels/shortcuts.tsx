@@ -9,6 +9,7 @@ import { Kbd, KbdGroup } from "@/components/ui/kbd";
 import { SwitchRow } from "@/panels/controls";
 import { computeRenderableSettings, getLastServerSettings, getPrefixedKey } from "@/utils";
 import { t } from "@/i18n";
+import { PROJECT_URL } from "@/state/dashboard";
 
 /**
  * The keyboard shortcuts: the core-owned chords as dense rows of keys and the
@@ -25,12 +26,12 @@ const shortcuts = [
 	{ label: t('sections.shortcuts.pointerLock'), combo: "Ctrl + Shift + Left Click" },
 ];
 
-/** The link to the paper to cite, for the foot of a layout. */
-export function CiteLink({ className }: { className?: string }) {
+/** goIRL: a small credit to the Selkies project in place of upstream's paper link, for the foot of a layout. */
+export function CreditLink({ className }: { className?: string }) {
 	return (
-		<a className={`cite-link text-xs font-semibold text-(--primary-text) underline underline-offset-2 ${className ?? ""}`}
-			target="_blank" rel="noopener noreferrer" href="https://docs.selkies.io/citation/">
-			{t('sections.shortcuts.citeNotice')}{" ↗"}
+		<a className={`credit-link text-xs ${className ?? ""}`}
+			target="_blank" rel="noopener noreferrer" href={PROJECT_URL}>
+			Powered by Selkies
 		</a>
 	);
 }

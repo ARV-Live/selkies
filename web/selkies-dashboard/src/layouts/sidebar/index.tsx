@@ -36,7 +36,7 @@ import { PANELS, shownCards, usePanelContext, type PanelSpec } from "@/panels/ca
 import { CardList } from "@/panels/catalog-bodies";
 import { SwitchRow } from "@/panels/controls";
 import { SoftKeys } from "@/panels/soft-keys";
-import { CiteLink } from "@/panels/shortcuts";
+import { CreditLink } from "@/panels/shortcuts";
 import { StatsSection } from "@/panels/stats";
 import { PROJECT_URL, useDashboard } from "@/state/dashboard";
 import { t } from "@/i18n";
@@ -230,11 +230,9 @@ export default function SidebarLayout() {
           );
         })}
 
-        {actions.cite && (
-          <footer className="sidebar-footer">
-            <CiteLink />
-          </footer>
-        )}
+        <footer className="sidebar-footer">
+          <CreditLink />
+        </footer>
       </aside>
     </>
   );
