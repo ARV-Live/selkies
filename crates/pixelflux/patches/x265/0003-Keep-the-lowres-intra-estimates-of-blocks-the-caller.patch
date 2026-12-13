@@ -1,0 +1,172 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: thelamer <ryankuba@gmail.com>
+Date: Sat, 7 Nov 2026 18:33:17 -0500
+Subject: [PATCH 3/4] Keep the lowres intra estimates of blocks the caller
+ marks constant
+
+The pre-lookahead estimates an intra cost and mode for every 8x8 block of a frame's lowres
+picture, 30 predictions and SATDs a block over the whole picture, on one thread, before the
+frame reaches the encoder. A block the picture's constant map marks, whose neighbours the
+estimate reads samples from (left, above-left, above, above-right, below-left) are marked as
+well, has the lowres samples the frame before had, so the estimate would come out the same: it
+keeps the frame before's estimate and mode where the lookahead's last non-B frame, alive as the
+reference, is the frame before. With a lookahead it stands further back, so a block it holds
+the estimate of can have changed since, and the estimate is made anew. The estimate is kept in
+a Lowres array of its own (intraEstimate): a VBV rate control weights intraCost, and an I
+frame's intra lowres costs, in place by each block's quantizer offset as the frame is coded, so
+a block taken from there would carry the weight of adaptive quantization or of a caller's
+offset into the next frame's estimate and compound it every frame it stays constant.
+
+With no lookahead and no B-frames, where the lookahead's last non-B frame is the frame before,
+every stream comes out bit for bit as without the patch, at 1920x1080 on one thread with a
+still screen marked beside a moving window: at a constant quantizer, a constant rate factor,
+and a constant rate, with adaptive quantization at strength 1 and, through qp-offsets, with
+offsets on constant blocks, on blocks refined before they turn constant, on key frames, and
+with none. A constant rate on several threads differs from run to run in x265 itself; there
+every frame's estimates come out the same. With a lookahead, every estimate is made anew and
+the stream is the unpatched one's. A still 1920x1080 frame, every block marked, took 3.0 ms on
+eight threads where it took 4.5, and 7.2 on one where it took 9.6; at 2560x1600 6.1 against 8.8
+on eight.
+---
+ source/common/lowres.cpp     |  2 ++
+ source/common/lowres.h       |  1 +
+ source/encoder/slicetype.cpp | 46 ++++++++++++++++++++++++++++++++----
+ source/encoder/slicetype.h   |  2 +-
+ 4 files changed, 45 insertions(+), 6 deletions(-)
+
+diff --git a/source/common/lowres.cpp b/source/common/lowres.cpp
+index 52953a8..d453517 100644
+--- a/source/common/lowres.cpp
++++ b/source/common/lowres.cpp
+@@ -183,6 +183,7 @@ bool Lowres::create(x265_param* param, PicYuv *origPic, uint32_t qgSize)
+     }
+ 
+     CHECKED_MALLOC(intraCost, int32_t, cuCount);
++    CHECKED_MALLOC(intraEstimate, int32_t, cuCount);
+     CHECKED_MALLOC(intraMode, uint8_t, cuCount);
+ 
+     for (int i = 0; i < bframes + 2; i++)
+@@ -261,6 +262,7 @@ void Lowres::destroy(x265_param* param)
+     if(bEnableHME || param->bEnableTemporalFilter)
+         X265_FREE(lowerResBuffer[0]);
+     X265_FREE(intraCost);
++    X265_FREE(intraEstimate);
+     X265_FREE(intraMode);
+ 
+     for (int i = 0; i < bframes + 2; i++)
+diff --git a/source/common/lowres.h b/source/common/lowres.h
+index 2bf39c3..7c1522f 100644
+--- a/source/common/lowres.h
++++ b/source/common/lowres.h
+@@ -185,6 +185,7 @@ struct Lowres : public ReferencePlanes
+     int32_t*  rowSatds[X265_BFRAME_MAX + 2][X265_BFRAME_MAX + 2];
+     int       intraMbs[X265_BFRAME_MAX + 2];
+     int32_t*  intraCost;
++    int32_t*  intraEstimate;  // intraCost as lowresIntraEstimate gave it, unweighted by the rate control
+     uint8_t*  intraMode;
+     int64_t   satdCost;
+     uint16_t* lowresCostForRc;
+diff --git a/source/encoder/slicetype.cpp b/source/encoder/slicetype.cpp
+index 3ecc641..208e6c8 100644
+--- a/source/encoder/slicetype.cpp
++++ b/source/encoder/slicetype.cpp
+@@ -701,7 +701,29 @@ void LookaheadTLD::calcAdaptiveQuantFrame(Frame *curFrame, x265_param* param)
+     }
+ }
+ 
+-void LookaheadTLD::lowresIntraEstimate(Lowres& fenc, uint32_t qgSize)
++/* whether lowres block (cuX, cuY) and the neighbours its intra estimate reads samples from
++ * (left, above-left, above, above-right, below-left) are blocks the caller marked constant */
++static bool intraEstimateConstant(const uint8_t* constant, int cuX, int cuY, int widthInCU, int heightInCU)
++{
++    static const int dx[6] = { 0, -1, -1, 0, 1, -1 };
++    static const int dy[6] = { 0, 0, -1, -1, -1, 1 };
++    for (int i = 0; i < 6; i++)
++    {
++        int x = cuX + dx[i], y = cuY + dy[i];
++        if (x < 0 || y < 0 || x >= widthInCU || y >= heightInCU)
++            continue;
++        if (!constant[y * widthInCU + x])
++            return false;
++    }
++    return true;
++}
++
++/* prev and constant, where given, name the frame before and the blocks the caller marked
++ * unchanged since it: a block whose samples, and the neighbours' it predicts from, are the
++ * frame before's keeps that frame's intra estimate and mode, which the estimate would compute
++ * again to the same value. The estimate is kept in intraEstimate, since a VBV rate control
++ * weights intraCost in place by the block's quantizer offset as the frame is coded */
++void LookaheadTLD::lowresIntraEstimate(Lowres& fenc, uint32_t qgSize, const Lowres* prev, const uint8_t* constant)
+ {
+     ALIGN_VAR_32(pixel, prediction[X265_LOWRES_CU_SIZE * X265_LOWRES_CU_SIZE]);
+     pixel fencIntra[X265_LOWRES_CU_SIZE * X265_LOWRES_CU_SIZE];
+@@ -731,6 +753,15 @@ void LookaheadTLD::lowresIntraEstimate(Lowres& fenc, uint32_t qgSize)
+             const intptr_t pelOffset = cuSize * cuX + cuSize * cuY * fenc.lumaStride;
+             pixel *pixCur = fenc.lowresPlane[0] + pelOffset;
+ 
++            int cost, icost = me.COST_MAX;
++            uint32_t ilowmode = 0;
++            if (prev && constant && intraEstimateConstant(constant, cuX, cuY, widthInCU, heightInCU))
++            {
++                icost = prev->intraEstimate[cuXY];
++                ilowmode = prev->intraMode[cuXY];
++            }
++            else
++            {
+             /* copy fenc pixels */
+             primitives.cu[sizeIdx].copy_pp(fencIntra, cuSize, pixCur, fenc.lumaStride);
+ 
+@@ -742,9 +773,6 @@ void LookaheadTLD::lowresIntraEstimate(Lowres& fenc, uint32_t qgSize)
+ 
+             primitives.cu[sizeIdx].intra_filter(samples, filtered);
+ 
+-            int cost, icost = me.COST_MAX;
+-            uint32_t ilowmode = 0;
+-
+             /* DC and planar */
+             primitives.cu[sizeIdx].intra_pred[DC_IDX](prediction, cuSize, samples, 0, cuSize <= 16);
+             cost = satd(fencIntra, cuSize, prediction, cuSize);
+@@ -784,9 +812,11 @@ void LookaheadTLD::lowresIntraEstimate(Lowres& fenc, uint32_t qgSize)
+             COPY2_IF_LT(icost, acost, ilowmode, alowmode);
+ 
+             icost += intraPenalty + lowresPenalty; /* estimate intra signal cost */
++            }
+ 
+             fenc.lowresCosts[0][0][cuXY] = (uint16_t)(X265_MIN(icost, LOWRES_COST_MASK) | (0 << LOWRES_COST_SHIFT));
+             fenc.intraCost[cuXY] = icost;
++            fenc.intraEstimate[cuXY] = icost;
+             fenc.intraMode[cuXY] = (uint8_t)ilowmode;
+             /* do not include edge blocks in the 
+             frame cost estimates, they are not very accurate */
+@@ -1755,7 +1785,13 @@ void PreLookaheadGroup::processTasks(int workerThreadID)
+         if (m_lookahead.m_param->bHistBasedSceneCut)
+             tld.collectPictureStatistics(preFrame);
+ 
+-        tld.lowresIntraEstimate(preFrame->m_lowres, m_lookahead.m_param->rc.qgSize);
++        /* the blocks the picture marks constant keep the estimates of the frame before, where
++         * the lookahead's last non-B frame, alive as this frame's reference, is that frame */
++        const Lowres* prev = m_lookahead.m_lastNonB;
++        const uint8_t* constant = preFrame->m_constantBlocks;
++        if (!prev || !prev->intraEstimate || prev->frameNum + 1 != preFrame->m_lowres.frameNum)
++            constant = NULL;
++        tld.lowresIntraEstimate(preFrame->m_lowres, m_lookahead.m_param->rc.qgSize, prev, constant);
+         preFrame->m_lowresInit = true;
+ 
+         m_lock.acquire();
+diff --git a/source/encoder/slicetype.h b/source/encoder/slicetype.h
+index be6ac81..9ea8bc9 100644
+--- a/source/encoder/slicetype.h
++++ b/source/encoder/slicetype.h
+@@ -135,7 +135,7 @@ struct LookaheadTLD
+ 
+     void calcAdaptiveQuantFrame(Frame *curFrame, x265_param* param);
+     void calcFrameSegment(Frame *curFrame);
+-    void lowresIntraEstimate(Lowres& fenc, uint32_t qgSize);
++    void lowresIntraEstimate(Lowres& fenc, uint32_t qgSize, const Lowres* prev = NULL, const uint8_t* constant = NULL);
+ 
+     void weightsAnalyse(Lowres& fenc, Lowres& ref);
+     void xPreanalyze(Frame* curFrame);
+-- 
+2.47.3
+

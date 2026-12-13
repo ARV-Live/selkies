@@ -21,9 +21,14 @@
 
 FROM coturn/coturn:alpine
 
-USER root
+USER 0
 
-RUN apk add -u --no-cache bind-tools
+# apk has no retry option of its own, so the one package fetch this image makes
+# is bounded-retried in the shell rather than left to fail the build outright.
+RUN i=1; until apk add -u --no-cache bind-tools; do \
+        [ "$i" -ge 5 ] && exit 1; \
+        i=$((i+1)); sleep 5; \
+    done
 
 COPY detect_external_ip.sh /usr/bin/detect_external_ip
 RUN chmod -f +x /usr/bin/detect_external_ip
@@ -31,6 +36,8 @@ RUN chmod -f +x /usr/bin/detect_external_ip
 COPY entrypoint.sh /
 RUN chmod -f +x /entrypoint.sh
 
-USER nobody:nogroup
+# nobody:nogroup by number, so a cluster that requires a non-root user can
+# verify it from the image.
+USER 65534:65533
 
 ENTRYPOINT ["/entrypoint.sh"]

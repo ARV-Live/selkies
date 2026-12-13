@@ -1,0 +1,33 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "composite": true,
+    "tsBuildInfoFile": "./node_modules/.tmp/tsconfig.node.tsbuildinfo",
+    "module": "ESNext",
+    "moduleResolution": "Bundler",
+    "target": "ES2024",
+    "lib": ["ES2024", "DOM"],
+    "types": ["node"],
+    "allowImportingTsExtensions": true,
+    "erasableSyntaxOnly": true,
+    "verbatimModuleSyntax": true,
+    "noEmit": true,
+    "strict": true,
+    "skipLibCheck": true,
+    "paths": {
+      "@eslint/js": ["./node_modules/@eslint/js"],
+      "globals": ["./node_modules/globals"],
+      "typescript-eslint": ["./node_modules/typescript-eslint"]
+    }
+  },
+  "include": [
+    "*.ts",
+    "../selkies-web-core/gendb.ts",
+    "../selkies-web-core/vite.config.ts",
+    "../eslint.config.mts",
+    "../../eslint.config.mts",
+    "../selkies-web-core/lib/gamepad.ts",
+    "../selkies-web-core/lib/narrow.ts",
+    "../universal-touch-gamepad/universalTouchGamepad.ts"
+  ]
+}

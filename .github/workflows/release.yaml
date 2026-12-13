@@ -1,0 +1,286 @@
+name: Release
+
+# A release is cut by running this workflow from the Actions tab with the tag,
+# or by pushing the tag. A run releases the commit it started from: a manual
+# run creates a new tag on it, cut from main, once the checks pass, and a tag
+# that already exists has to be on it, so an earlier commit's tag is released
+# by a run started from that tag. The latest input decides the "Latest" badge:
+# auto gives it to a release and not to a pre-release, never holds it back for
+# a fix to an older series, and always gives it to a pre-release too, which is
+# then released as a release since GitHub gives the badge to no pre-release.
+#
+# The run builds the wheel ONCE at the release version, then builds multi-arch
+# images, native packages, and AppImages around it, and the release's
+# Developer Reference as one archive (build-reference.yaml), which the docs
+# site links rather than hosting a reference as pages, and assembles a
+# DRAFT GitHub release with every build artifact attached. The draft is
+# finalized and published manually.
+#
+# The `latest` input decides whether the release is designated as the latest
+# everywhere at once: the floating `latest` image tags and the "Latest" badge of
+# the published release. A release is by default, a pre-release is not, and a
+# run can force either way. GitHub gives the badge to no release marked as a
+# pre-release, so a designated pre-release is marked as a release, and it
+# decides the badge when the draft is published, from the publisher's checkbox
+# rather than from the draft, so the run's decision is written into the draft's
+# notes and release-published.yaml applies it at publication, then rebuilds the
+# docs site, whose `latest` follows the badge.
+#
+# The `pypi` input decides whether the wheel and the sdist go to PyPI once the
+# draft is published: auto sends a release designated as the latest and no
+# pre-release. The decision rides in the draft's notes beside the latest one,
+# and release-published.yaml carries it out from the release's own assets,
+# through the trusted publisher registered on PyPI for that workflow file and
+# the `pypi` environment. PyPI keeps the first upload of a version, so a
+# re-release of one it holds fails there and changes the GitHub release alone.
+
+on:
+  push:
+    tags:
+      - '[0-9]+.[0-9]+.[0-9]+*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag, created on this run's commit when it is new (e.g. 1.2.3 or 2.0.0rc0)
+        type: string
+        required: true
+      latest:
+        description: Designate this release as the latest (floating `latest` image tags and the release badge); auto does so for a release and not for a pre-release
+        type: choice
+        options: [auto, always, never]
+        default: auto
+      pypi:
+        description: Publish the wheel to PyPI once the draft is published; auto does so for a release designated as the latest and not for a pre-release
+        type: choice
+        options: [auto, always, never]
+        default: auto
+
+concurrency:
+  group: ${{ github.workflow }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  # The tag this run releases: the pushed one, or the one a manual run names
+  RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+
+jobs:
+  check:
+    name: Check the tag
+    if: github.repository == 'selkies-project/selkies'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    outputs:
+      version: ${{ steps.ver.outputs.version }}
+      prerelease: ${{ steps.ver.outputs.prerelease }}
+      latest: ${{ steps.ver.outputs.latest }}
+      pypi: ${{ steps.ver.outputs.pypi }}
+    steps:
+      - id: ver
+        name: Check the tag is a version
+        # The tag becomes the wheel version, the image tags, and the version of
+        # every native package, so it is a PEP 440 version spelled the way pip
+        # normalizes it. The run's latest and PyPI decisions are made here too,
+        # since the images take the first.
+        env:
+          TAG: ${{ env.RELEASE_TAG }}
+          LATEST: ${{ inputs.latest }}
+          PYPI: ${{ inputs.pypi }}
+        run: |
+          set -e
+          ver="${TAG}"
+          echo "${ver}" | grep -qE '^[0-9]+\.[0-9]+\.[0-9]+((a|b|rc)[0-9]+|\.post[0-9]+|\.dev[0-9]+)?$' \
+            || { echo "::error::${ver} is not a version (1.2.3, 2.0.0rc0)"; exit 1; }
+          is_prerelease() { echo "$1" | grep -qE '((a|b|rc)|\.dev)[0-9]+$'; }
+          # A release is designated as the latest and a pre-release is not,
+          # unless the run says otherwise; the floating `latest` image tags
+          # follow that, and so does the "Latest" badge, which GitHub gives no
+          # pre-release, so a designated pre-release is marked as a release
+          case "${LATEST:-auto}" in
+            always) latest=true ;;
+            never) latest=false ;;
+            *) if is_prerelease "${ver}"; then latest=false; else latest=true; fi ;;
+          esac
+          prerelease=false
+          if [ "${latest}" = false ] && is_prerelease "${ver}"; then prerelease=true; fi
+          # The wheel goes to PyPI for a designated release that is no
+          # pre-release, again unless the run says otherwise
+          case "${PYPI:-auto}" in
+            always) pypi=true ;;
+            never) pypi=false ;;
+            *) if [ "${latest}" = true ] && ! is_prerelease "${ver}"; then pypi=true; else pypi=false; fi ;;
+          esac
+          {
+            echo "version=${ver}"
+            echo "prerelease=${prerelease}"
+            echo "latest=${latest}"
+            echo "pypi=${pypi}"
+          } >> "${GITHUB_OUTPUT}"
+
+      - name: Check the tag is on main
+        # A release is cut from main and its tags alone: a commit that is not on
+        # main is refused before anything is tagged, built, or released
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          status="$(gh api "repos/${GITHUB_REPOSITORY}/compare/main...${GITHUB_SHA}" --jq .status)"
+          case "${status}" in
+            identical|behind) ;;
+            *) echo "::error::${RELEASE_TAG} is on a commit that is not on main (${status:-unknown})"; exit 1 ;;
+          esac
+
+      - name: Tag the commit this run started from
+        # The checks above have passed, so a refused run leaves no tag behind. A
+        # new tag is cut from main; one that already exists, a pushed one
+        # included, has to be on this run's commit, which is what is built
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh api "repos/${GITHUB_REPOSITORY}/git/ref/tags/${RELEASE_TAG}" > /dev/null 2>&1; then
+            status="$(gh api "repos/${GITHUB_REPOSITORY}/compare/${GITHUB_SHA}...${RELEASE_TAG}" --jq .status)"
+            [ "${status}" = identical ] \
+              || { echo "::error::${RELEASE_TAG} tags another commit than this run's; start the run from the tag (Use workflow from)"; exit 1; }
+            echo "${RELEASE_TAG} tags ${GITHUB_SHA}"
+          else
+            [ "${GITHUB_REF}" = refs/heads/main ] \
+              || { echo "::error::a new tag is cut from main; this run started from ${GITHUB_REF_NAME}"; exit 1; }
+            gh api --method POST "repos/${GITHUB_REPOSITORY}/git/refs" \
+              -f ref="refs/tags/${RELEASE_TAG}" -f sha="${GITHUB_SHA}" > /dev/null
+            echo "${RELEASE_TAG} now tags ${GITHUB_SHA}"
+          fi
+
+  wheel:
+    name: Build wheel
+    needs: check
+    permissions:
+      contents: read
+    uses: ./.github/workflows/build-wheel.yaml
+    with:
+      package_version: ${{ needs.check.outputs.version }}
+      packages: true
+
+  pixelflux-pcmflux-wheels:
+    name: Build pixelflux and pcmflux wheels
+    needs: check
+    permissions:
+      contents: read
+    uses: ./.github/workflows/build-pixelflux-pcmflux-wheels.yaml
+    with:
+      package_version: ${{ needs.check.outputs.version }}
+
+  wheel-smoke:
+    name: Smoke test the wheel
+    needs: [check, wheel]
+    permissions:
+      contents: read
+    uses: ./.github/workflows/smoke-wheel.yaml
+
+  images:
+    name: Build and publish multi-arch images
+    needs: [check, wheel, wheel-smoke]
+    # A called workflow can only narrow the caller's token, so the GHCR push
+    # scope has to be granted here
+    permissions:
+      contents: read
+      packages: write
+    uses: ./.github/workflows/images.yaml
+    with:
+      release: true
+      tag_prefix: ${{ needs.check.outputs.version }}
+      floating_tags: ${{ needs.check.outputs.latest == 'true' }}
+
+  reference:
+    name: Build the Developer Reference
+    needs: [check]
+    # GitHub refuses the whole run at startup when a called workflow holds a
+    # job asking for more than its caller grants, even one whose gate leaves
+    # it out: build-reference.yaml's attach, which runs from the Actions tab
+    # alone, since a caller passes no attach input. The build job still runs
+    # on the contents: read of that workflow's own permissions.
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    uses: ./.github/workflows/build-reference.yaml
+    with:
+      version: ${{ needs.check.outputs.version }}
+
+  draft-release:
+    name: Assemble draft release
+    needs: [check, wheel, wheel-smoke, pixelflux-pcmflux-wheels, images, reference]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      # The release files' build provenance, attested through the run's OIDC
+      # token and kept by GitHub
+      id-token: write
+      attestations: write
+    steps:
+      - name: Download all build artifacts
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: "*"
+          path: release-artifacts/
+          merge-multiple: true
+      - name: Collect release files
+        run: |
+          set -e
+          mkdir -p release
+          # Drop the empty image-digest placeholder files (64-hex filenames);
+          # they only exist for the multi-arch manifest merge
+          find release-artifacts -type f -regextype posix-extended -regex '.*/[0-9a-f]{64}' -delete
+          # Artifacts of the run rather than of the release: the build record
+          # docker/build-push-action uploads per image, the record of what
+          # each image was built from, and the web client the bundles embed;
+          # the bundles themselves are release files, the payload every other
+          # channel repackages
+          find release-artifacts -type f \( -name '*.dockerbuild' -o -name 'selkies-*-images-*.txt' \
+            -o -name 'selkies-web-client.tar' \) -delete
+          find release-artifacts -type f -exec mv {} release/ \;
+          (cd release && sha256sum -- * > SHA256SUMS)
+          ls -la release/
+      # Lets a user check a package against the run that built it
+      # (`gh attestation verify FILE --repo selkies-project/selkies`)
+      - name: Attest the release files
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: release/*
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: release-notes
+          path: source
+      # The release's notes are release-notes/<version>.md, one file for Selkies,
+      # pixelflux, and pcmflux (a pre-release takes its final release's), after
+      # the run's latest and PyPI decisions as the markers release-published.yaml
+      # reads, where they render as nothing; GitHub's generated notes follow
+      - name: Assemble the release notes
+        env:
+          VERSION: ${{ needs.check.outputs.version }}
+          LATEST: ${{ needs.check.outputs.latest }}
+          PYPI: ${{ needs.check.outputs.pypi }}
+        run: |
+          set -eu
+          printf '<!-- selkies-release: latest=%s --><!-- selkies-release: pypi=%s -->\n' "${LATEST}" "${PYPI}" > release-body.md
+          notes="source/release-notes/${VERSION}.md"
+          [ -f "${notes}" ] || notes="source/release-notes/$(echo "${VERSION}" | sed -E 's/((a|b|rc)[0-9]+|\.post[0-9]+|\.dev[0-9]+)$//').md"
+          if [ -f "${notes}" ]; then
+            { echo; cat "${notes}"; } >> release-body.md
+          else
+            echo "::warning::no release-notes/${VERSION}.md; the draft carries GitHub's generated notes alone"
+          fi
+      - name: Create draft release
+        uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3
+        with:
+          tag_name: ${{ needs.check.outputs.version }}
+          name: ${{ needs.check.outputs.version }}
+          # The run's commit, which the check job tagged or found tagged
+          target_commitish: ${{ github.sha }}
+          draft: true
+          prerelease: ${{ needs.check.outputs.prerelease == 'true' }}
+          body_path: release-body.md
+          generate_release_notes: true
+          files: release/*

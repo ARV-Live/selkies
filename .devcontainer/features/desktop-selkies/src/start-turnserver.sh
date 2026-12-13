@@ -1,7 +1,11 @@
 #!/bin/bash
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 set -e
 
+# shellcheck disable=SC2086  # TURN_EXTRA_ARGS carries whole flags, split on purpose
 exec turnserver \
     --verbose \
     --listening-ip="0.0.0.0" \
@@ -18,4 +22,4 @@ exec turnserver \
     --pidfile="/tmp/turnserver.pid" \
     --log-file="stdout" \
     --prometheus \
-    ${TURN_EXTRA_ARGS} $@
+    ${TURN_EXTRA_ARGS} "$@"

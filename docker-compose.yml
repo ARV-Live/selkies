@@ -2,7 +2,21 @@
 # License, v. 2.0. If a copy of the MPL was not distributed with this
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-version: "3.9"
+# Development stack for this repository. `dist` builds the wheel (web client
+# included), `base` builds the desktop-less session container from addons/base,
+# `desktop` layers the reference desktop (selkies-desktop) on it, and
+# `desktop-gpu` is the same container with a GPU attached.
+#
+#   docker compose build dist                      # wheel image
+#   docker compose build base desktop              # session, then the desktop
+#   docker compose up desktop                      # http://localhost:8080
+#   docker compose --profile gpu up desktop-gpu    # NVIDIA
+#
+# `desktop` builds FROM the image `base` produces, so the two are built in that
+# order; Compose has no build-time dependency to express it with.
+#
+# Compose V2 is required (no `version:` key, `extends`, `develop`).
+
 services:
   dist:
     image: selkies-py-build
@@ -10,107 +24,94 @@ services:
       context: .
       dockerfile: Dockerfile
       args:
-        PYPI_PACKAGE: selkies
-        PACKAGE_VERSION: 0.0.0.dev0
-  web:
-    image: selkies-web-core
-    build:
-      # The Dockerfile copies sibling addons folders (selkies-web-core,
-      # selkies-dashboard, universal-touch-gamepad), so the context must be
-      # the parent `addons/` directory, not the selkies-web-core subdirectory.
-      context: ./addons
-      dockerfile: selkies-web-core/Dockerfile
-  js-interposer:
-    # Produces /opt/*.deb that the test container installs for gamepad support.
-    image: selkies-js-interposer:main-ubuntu${DISTRIB_RELEASE:-24.04}
-    build:
-      context: ./addons/js-interposer
-      dockerfile: Dockerfile.debpkg
-      target: build
-      args:
-        DISTRIB_IMAGE: ${DISTRIB_IMAGE:-ubuntu}
-        DISTRIB_RELEASE: ${DISTRIB_RELEASE:-24.04}
-        PKG_NAME: selkies-js-interposer
-        PKG_VERSION: 0.0.0
-  fake-udev:
-    # Produces /opt/libudev_0.0.0.deb required by the js-interposer .deb.
-    image: selkies-fake-udev:main-ubuntu${DISTRIB_RELEASE:-24.04}
-    build:
-      context: ./addons/fake-udev
-      dockerfile: Dockerfile.debpkg
-      args:
-        DISTRIB_IMAGE: ${DISTRIB_IMAGE:-ubuntu}
-        DISTRIB_RELEASE: ${DISTRIB_RELEASE:-24.04}
-        PKG_NAME: libudev
-        PKG_VERSION: 0.0.0
-  test:
-    ###
-    # NOTE: export the DISTRIB_IMAGE and DISTRIB_RELEASE environment variables to change the base image during build and run.
-    ###
+        PACKAGE_VERSION: ${PACKAGE_VERSION:-0.0.0.dev0}
 
-    image: selkies-example:latest-${DISTRIB_IMAGE:-ubuntu}${DISTRIB_RELEASE:-24.04}
-    # The image's own ENTRYPOINT is supervisord which boots X + selkies. The
-    # upstream compose override (`["/tini", "--", "/bin/bash"]`) drops you into
-    # an interactive shell for debugging, but tini isn't installed and we want
-    # the streaming stack to actually start for local testing. Use
-    # `docker compose exec test bash` if you need a shell while it's running.
+  base:
+    ###
+    # NOTE: export DISTRIB_IMAGE and DISTRIB_RELEASE to change the base image.
+    # The server is built from this checkout.
+    ###
+    image: selkies-base:latest-${DISTRIB_IMAGE:-ubuntu}${DISTRIB_RELEASE:-26.04}
     build:
-      context: ./addons/example
-      dockerfile: Dockerfile
+      # Repository root: the Dockerfile also pulls in addons/input-interposer,
+      # addons/fake-udev, and addons/v4l2-interposer
+      context: .
+      dockerfile: addons/base/Dockerfile
       args:
         DISTRIB_IMAGE: ${DISTRIB_IMAGE:-ubuntu}
-        DISTRIB_RELEASE: ${DISTRIB_RELEASE:-24.04}
+        DISTRIB_RELEASE: ${DISTRIB_RELEASE:-26.04}
 
-        PY_BUILD_IMAGE: selkies-py-build:latest
-        WEB_IMAGE: selkies-web-core:latest
-        # Point at the locally-built js-interposer and fake-udev images
-        # produced by the js-interposer / fake-udev compose services.
-        JS_BASE_IMAGE: selkies-js-interposer
-        JS_BASE_IMAGE_RELEASE: main
-        LIBUDEV_IMAGE: selkies-fake-udev
-        LIBUDEV_IMAGE_RELEASE: main
-        PYPI_PACKAGE: selkies
-        PACKAGE_VERSION: 0.0.0.dev0
+  desktop:
+    image: selkies-desktop:latest-${DISTRIB_IMAGE:-ubuntu}${DISTRIB_RELEASE:-26.04}
+    build:
+      context: .
+      dockerfile: addons/desktop/Dockerfile
+      args:
+        BASE_IMAGE: selkies-base:latest-${DISTRIB_IMAGE:-ubuntu}${DISTRIB_RELEASE:-26.04}
     environment:
-      # Basic authentication
-      SELKIES_ENABLE_BASIC_AUTH: ${SELKIES_ENABLE_BASIC_AUTH}
-      SELKIES_BASIC_AUTH_USER: ${SELKIES_BASIC_AUTH_USER}
-      SELKIES_BASIC_AUTH_PASSWORD: ${SELKIES_BASIC_AUTH_PASSWORD}
-
-      # TURN with shared secret or user/pass
-      SELKIES_TURN_SHARED_SECRET: ${SELKIES_TURN_SHARED_SECRET}
-      SELKIES_TURN_HOST: ${SELKIES_TURN_HOST}
-      SELKIES_TURN_PORT: ${SELKIES_TURN_PORT}
-      SELKIES_TURN_USERNAME: ${SELKIES_TURN_USERNAME}
-      SELKIES_TURN_PASSWORD: ${SELKIES_TURN_PASSWORD}
-
-      # Turn with coTURN web
-      SELKIES_TURN_REST_URI: ${SELKIES_TURN_REST_URI}
-      SELKIES_TURN_REST_USERNAME: ${SELKIES_TURN_REST_USERNAME}
-      SELKIES_TURN_REST_AUTHHEADER: ${SELKIES_TURN_REST_AUTHHEADER}
-
-      # Additional server-side settings.
-      SELKIES_ENABLE_RESIZE: ${SELKIES_ENABLE_RESIZE}
-
-      # DEBUG remote cursors
+      # Streaming mode: websockets, webrtc, or both with dual mode
+      SELKIES_MODE: ${SELKIES_MODE:-websockets}
+      SELKIES_ENABLE_DUAL_MODE: ${SELKIES_ENABLE_DUAL_MODE:-true}
+      SELKIES_PORT: ${SELKIES_PORT:-8080}
+      # One switch: Selkies mints a self-signed certificate when the configured
+      # one is absent, so nothing else has to be prepared for it
+      SELKIES_ENABLE_HTTPS: ${SELKIES_ENABLE_HTTPS:-false}
+      SELKIES_ENABLE_BASIC_AUTH: ${SELKIES_ENABLE_BASIC_AUTH:-}
+      SELKIES_BASIC_AUTH_USER: ${SELKIES_BASIC_AUTH_USER:-}
+      SELKIES_BASIC_AUTH_PASSWORD: ${SELKIES_BASIC_AUTH_PASSWORD:-}
+      # Left empty, the entrypoint starts an internal coTURN for WebRTC
+      SELKIES_TURN_SHARED_SECRET: ${SELKIES_TURN_SHARED_SECRET:-}
+      SELKIES_TURN_HOST: ${SELKIES_TURN_HOST:-}
+      SELKIES_TURN_PORT: ${SELKIES_TURN_PORT:-}
+      SELKIES_TURN_USERNAME: ${SELKIES_TURN_USERNAME:-}
+      SELKIES_TURN_PASSWORD: ${SELKIES_TURN_PASSWORD:-}
+      SELKIES_TURN_REST_URI: ${SELKIES_TURN_REST_URI:-}
+      SELKIES_TURN_REST_USERNAME: ${SELKIES_TURN_REST_USERNAME:-}
+      SELKIES_TURN_REST_USERNAME_AUTH_HEADER: ${SELKIES_TURN_REST_USERNAME_AUTH_HEADER:-}
+      SELKIES_ENABLE_RESIZE: ${SELKIES_ENABLE_RESIZE:-}
       SELKIES_DEBUG_CURSORS: ${SELKIES_DEBUG_CURSORS:-false}
-
-      # Start full XFCE4 session, vs just X11 server.
-      START_XFCE4: ${START_XFCE4:-true}
+      # Login password of the unprivileged user
+      PASSWD: ${PASSWD:-mypasswd}
+      # Start the desktop (selkies-desktop under the Selkies window manager), vs
+      # just the display server; START_DESKTOP is its older name.
+      SELKIES_DESKTOP: ${SELKIES_DESKTOP:-${START_DESKTOP:-true}}
+      # Use the headless Wayland backend instead of X11 (default: X11 Xvfb).
+      SELKIES_WAYLAND: ${SELKIES_WAYLAND:-false}
+      # Session compositor nested in the capture compositor without the desktop
+      # (SELKIES_DESKTOP=false): the name of a compositor the image installs,
+      # else "none"; under the desktop the window manager is the server's
+      SELKIES_WAYLAND_COMPOSITOR: ${SELKIES_WAYLAND_COMPOSITOR:-}
+      # Render/encode GPU selection; empty means auto-detect
+      SELKIES_RENDER_DRI: ${SELKIES_RENDER_DRI:-}
+      DRI_NODE: ${DRI_NODE:-}
+      # Serve the bind-mounted checkout below rather than the installed package
+      SELKIES_DEV_SOURCE: /opt/selkies-src
     ports:
-      - "8090:8080"
-    # NOTE: the upstream compose used to bind-mount ./src/selkies into the
-    # container's installed package path for hot-reloading Python sources.
-    # That mount shadows the wheel-bundled `selkies_web` directory (which
-    # only exists inside the image after `docker build`), causing the
-    # WebSocket server to die with `No module named 'selkies.selkies_web'`.
-    # Re-enable below if you need to iterate on Python without rebuilding.
-    #volumes:
-    #  - type: bind
-    #    source: ./src/selkies
-    #    target: /usr/local/lib/python3.12/dist-packages/selkies
-    #    read_only: true
-
-    # Configure for interactive session
+      - "${SELKIES_PORT:-8080}:${SELKIES_PORT:-8080}"
+    volumes:
+      # The checkout runs instead of the package baked into the image, so a
+      # server-side edit takes effect on a restart rather than a rebuild.
+      - type: bind
+        source: ./
+        target: /opt/selkies-src
+    # The browsers in the image allocate their shared memory here; the 64 MB
+    # Docker default makes them abort on the first heavy page
+    shm_size: "2gb"
     stdin_open: true
     tty: true
+
+  # Same container with a GPU. NVIDIA needs the container toolkit, v1.20.1 or
+  # higher, on the host and drives OpenGL through Zink; AMD and Intel need
+  # nothing beyond the render nodes, which the display server opens directly.
+  desktop-gpu:
+    extends: desktop
+    profiles: ["gpu"]
+    devices:
+      - /dev/dri:/dev/dri
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: ["gpu", "compute", "utility", "video", "graphics", "display"]

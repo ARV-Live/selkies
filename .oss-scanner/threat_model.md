@@ -1,0 +1,265 @@
+# Threat model
+
+## What this project does and where untrusted input enters
+- Selkies streams a Linux desktop to a browser: a Rust server on the tokio runtime (`crates/selkies`, the `selkies`
+  executable, with its WebRTC stack in `crates/selkies-rtc`) with a JavaScript web client compiled into it
+  (`web/selkies-web-core`, dashboards in `web/selkies-dashboard*`). One desktop user runs it; it injects
+  keyboard, mouse, touch and gamepad input, syncs the clipboard both ways, serves files under a configured root, and
+  plays audio, microphone and webcam through LD_PRELOAD interposers (`addons/*-interposer`, `addons/fake-udev`).
+  Screen capture, video encode, virtual-webcam decode, and Computer Use live in `crates/pixelflux`; audio capture,
+  Opus encode/decode, RFC 2198 RED, and Ogg output live in `crates/pcmflux`. Both are Rust libraries by default,
+  with optional PyO3 bridges used only by their standalone wheels.
+- Network input, weakest principal first: any peer that reaches a listener (`port`, the HTTPS `https_port`, and
+  `unix_socket`, whichever are set, all serving the same router behind the same gate; HTTP, the data WebSocket, WebRTC
+  signaling, ICE/STUN/TURN, DTLS, SCTP, RTP/RTCP); a viewer token (watch only); a gamepad slot token; a read-write
+  collaborator; the controller (full token or Basic auth user); the orchestrator holding the master token
+  (`POST /api/tokens`, the signaling server peer). Apart from that ladder, the holder of the Computer Use token
+  (`computer_use_token`): it reaches `/api/computer-use`, `/api/recording`, and the paths kept from pixelflux's own
+  server (`/computer-use`, `/record_start`, `/record_stop`, `/record_status`) and nothing else, and there holds the
+  session user's reach (the screen, keyboard and pointer input, and a recording written inside
+  `PIXELFLUX_RECORD_DIR` or the file manager's directory). No principal of the ladder reaches the Computer Use
+  routes, the master token included, and that token is no session token: it opens no other route and no WebSocket or
+  signaling handshake.
+- Computer Use (`http/computer_use.rs`, the actions in `crates/pixelflux/src/computer_use.rs`): the four routes
+  are 404 unless the token is set (`SELKIES_COMPUTER_USE_TOKEN`, or `PIXELFLUX_CU_TOKEN` alone). With it they are served under the route prefix on the listeners above, behind
+  the gate's own branch for them, or, where `computer_use_bind` names one, on a plain-HTTP listener of its own
+  that serves only them (a bare port on the loopback addresses, which every local account reaches, so the token
+  is what keeps those out) and not on the others. A request is refused before its body is read, a body is at
+  most 4 MiB, and a handler runs only on the grant the token check makes, so the routes mounted behind no check
+  refuse everything.
+- Entry points, under `crates/selkies/src` unless named otherwise: `http` (the auth gate in `auth.rs`, which resolves
+  every request it passes to a principal: anonymous where no credential was checked, a viewer, or a controller
+  holding a grant nothing else makes; the access every route declares where it is registered in `access.rs`, which
+  the gate reads a path's credentials from and every route checks the principal against again behind it; the token
+  endpoint and table in `tokens.rs`, the operator routes in `routes.rs`, the web client in `static_files.rs`: a
+  `web_root` directory no path or link leaves, or the table `embedded.rs` serves, which a request names by key,
+  with the manifest built from the settings and the one file `ui_icon` names served under the client's three fixed
+  icon names alone),
+  `files` (upload, download, recording, screenshot, print, apps routes), `ws` (data plane, binary opcodes in
+  `protocol.rs`), WebRTC signaling (`crates/selkies-rtc/src/signaling`, mounted by `webrtc/routes.rs`), the WebRTC
+  stack (`crates/selkies-rtc`: `ice`, `dtls`, `srtp`, `rtp`, `sctp`, `sdp`, `crypto` (the AWS-LC provider they run on, with its `aws-lc-sys` calls), and the vendored `rtc-dtls`, `rtc-ice`, `rtc-sctp`, `rtc-srtp`, and `rtc-turn` under `vendor/`, edited in tree and in scope),
+  `input` (`Dispatcher::on_message`, the input authority in `authority.rs`: one table of every verb and the least
+  role that may send it, applied by both transports and again by the dispatcher, a verb it does not name refused),
+  `core` (`Role`), and on a Wayland session the display control socket (`display/control.rs`,
+  `$XDG_RUNTIME_DIR/selkies-display-<the compositor's socket name>`, mode 0600, a peer of another uid closed
+  unanswered), which takes one `resize WxH` line from `selkies resize` and sizes the primary's screen, fitted
+  under the RandR ceiling and never over another display's output: it is the session user's alone, as the X
+  server `selkies resize` reaches on X11 is. Native media entry
+  points include browser webcam bitstreams and H.264 SPS input in `crates/pixelflux/src/{webcam,encoders/sps.rs}`,
+  microphone Opus and RED in `crates/pcmflux/src/red.rs`, the Computer Use action and recorder requests in
+  `crates/pixelflux/src/computer_use.rs` (JSON a token holder sends), and untrusted Wayland buffers and local
+  recording, webcam, and Ogg sockets. pixelflux's own token-gated HTTP server for those requests
+  (`crates/pixelflux/src/computer_use/server.rs`, the `computer-use-server` feature) is built into its Python
+  wheel alone (`PIXELFLUX_CU`); the `selkies` executable does not carry it.
+- Under `--wm` (`crates/selkies-wm`, installed in the compositor through `crates/pixelflux/src/wm.rs`): the
+  openbox-format `rc.xml` and `menu.xml` the session user's configuration directory or `/etc/xdg` carries are
+  parsed (`selkies-wm/src/config`), as is the user's key bind override file the desktop shell's shortcut editor
+  writes (`~/.config/selkies-wm/keybinds`: a bind moved to another chord, disabled, or a command added on one,
+  read again within a second of a change, `Config::apply_overrides`), the `autostart` file there is run as the
+  session's application (`selkies-wm/src/session.rs`, `start_autostart`) holding a lock on
+  `$XDG_RUNTIME_DIR/selkies-autostart.lock` that what it starts inherits, and run again when that lock frees under
+  `--app-restart`, the session's mode is read from `~/.config/selkies-wm/session` (the one word `desktop` or
+  `application`; anything else is the image's mode) and written when the root menu or the window menu switches
+  it, which they offer unless `--session-switch` is off or `--desktop` is locked; `POST /api/session` switches it
+  for the master token wherever `--desktop` is not locked, and for a controller only where the menus offer the
+  switch, never for a viewer, and that switch is not written; a locked mode only keeps the
+  window manager from starting the shell, since the session user can start any program; the environment the
+  window manager starts programs in, the process's own with the display sockets, bus, and interposers, is
+  written to `$XDG_RUNTIME_DIR/selkies-session-env.json` with mode 0600, nothing a session user's process cannot
+  already read from `/proc`; `--wm-menus` or
+  `--wm-keybinds` turned off take the menu, close, kill, and run bindings away and have the window manager read
+  only the system's `rc.xml`, `menu.xml`, and no key bind overrides, which narrows what a session user reaches
+  through the window manager and nothing else, since the session user can still run programs and write files; a
+  locked `--wm-maximize` (`true|locked`) has the application alone keep its top-level windows maximized on every
+  virtual desktop, refusing the client's and the user's requests to unmaximize, minimize, tile, shade, move, resize,
+  or send one elsewhere (`Engine::keeps_maximized`), a kiosk's layout rather than a boundary for the same reason; a pipe menu runs the command the menu names and parses what it prints, the
+  key and pointer bindings start the commands they name in the session user's environment, the Xwayland socket
+  the compositor starts for its X11 clients (`crates/pixelflux/src/wayland/xwm.rs`) is one more local socket in
+  `/tmp/.X11-unix`, and `zwlr_foreign_toplevel_manager_v1` lets any Wayland client of the capture socket list,
+  activate, minimize, and close windows (`crates/pixelflux/src/wayland/foreign_toplevel.rs`), and
+  `ext_workspace_manager_v1` lets any such client read the virtual desktops and ask the window policy for a switch
+  (`crates/pixelflux/src/wayland/workspace.rs`), and `zwp_keyboard_shortcuts_inhibit_manager_v1` lets the client
+  whose window holds the keyboard have the policy's binds stand aside while it reads keys (the desktop shell's
+  shortcut editor; an inhibitor on any other window is left inactive, `KeyboardShortcutsInhibitHandler` in
+  `crates/pixelflux/src/wayland/frontend.rs`); all three carry no bytes to parse beyond the protocol's typed
+  arguments.
+  Everything there runs as the session user, who may already do each of these; the boundary it keeps is the
+  stream's: a panic in the window manager is caught at the policy boundary and the compositor carries on without it.
+- Under `--wm`, the window manager in the `selkies` process serves the desktop Settings portal
+  (`crates/selkies-draw/src/appearance/portal.rs`, kept by `crates/selkies-wm/src/appearance.rs`), and a
+  `selkies-desktop` shell under another window manager serves it itself: `org.freedesktop.portal.Settings` on the
+  session bus under `org.freedesktop.portal.Desktop`, taken only while no other process owns that name. Any process
+  of the session user's bus may call it; it answers `ReadAll`, `ReadOne`, `Read`, and its `version` property from the
+  desktop's own theme decision, takes no writes, and runs nothing a caller names, so a caller learns only the scheme,
+  accent, and theme names every window of the session is drawn with. The primary display's page names the scheme
+  the desktop follows (`color_scheme` in its `SETTINGS`, sanitized against `light`, `dark`, and `off`): it chooses
+  between the desktop's own Light and Dark colors, written into the session user's desktop configuration while that
+  configuration lets it, and no byte of the page's reaches the file.
+- Under `--desktop` the shell is also the session's notification server (`crates/selkies-desktop/src/notify.rs`):
+  `org.freedesktop.Notifications` on the session bus, taken only while no other process owns that name. Any
+  process of the session user's bus may call `Notify`, `CloseNotification`, `GetCapabilities`, and
+  `GetServerInformation`, and every one hears the `NotificationClosed` and `ActionInvoked` signals. What a caller
+  sends is bounded on the server's own thread before the shell draws it: texts are cut to a length (application
+  name 64 characters, summary 256, body 2048 after its markup is stripped to text), actions to eight, the hints
+  are read as typed fields with every other key skipped, an `image-data` hint is dropped unless its sides are
+  1 to 1024, its samples 8 bits, its channels 3 or 4, and its rows fit the bytes sent, an `image-path` or icon
+  path is a file the session user can read of at most 16 MiB, decoded under the image crate's allocation limits,
+  a `desktop-entry` hint naming a path is ignored, every image is shrunk to 128 pixels, and the shell keeps at
+  most 64 notifications, closing the oldest. A caller can show text and an image on the user's screen and learn
+  when the user invoked one of its actions; nothing it sends is run, opened, or written.
+- Under `--desktop` with its tray on, the shell is also the session's system tray watcher and host
+  (`crates/selkies-desktop/src/sni.rs`): `org.kde.StatusNotifierWatcher` on the session bus, taken only while no
+  other process owns that name. Any process of the session user's bus may call `RegisterStatusNotifierItem` and
+  `RegisterStatusNotifierHost`, read the registered items, and hear the registration signals. The shell then calls
+  the registering connection back: `GetAll` on its item, `AboutToShow`, `GetLayout`, and `Event` on its
+  `com.canonical.dbusmenu` menu, and `Activate`, `SecondaryActivate`, `ContextMenu`, and `Scroll` on the user's
+  clicks, each on a worker thread under a five-second method timeout, so an item that never answers holds up no
+  other part of the shell. What an item sends is bounded before the shell draws it: at most 64 items, titles,
+  tooltips, and labels cut to 128 characters, properties and menu entries read as typed values with any of another
+  type dropped, an `IconPixmap` taken only with sides of 1 to 512 and bytes that cover them, an icon in the item's
+  own `IconThemePath` read only as a regular PNG or SVG file of at most 16 MiB and decoded on the worker, an icon
+  name with a path ignored, and a menu cut to 512 entries and eight levels. An item can show an icon, a tooltip,
+  and a menu on the user's bar and learn which entry the user chose; nothing it sends is run or written.
+- Under `--pelorus` (`crates/selkies/src/pelorus.rs` and `pelorus/`, the `pelorus` crate's accessibility-bus reader
+  and the shell's description it reads from the desktop shell's control socket, the dashboard's `src/pelorus`): routes under `/api/pelorus` that every credential short of the controller's is refused, in secure mode a
+  controller's session token or the master token as on every other API route, and every write from another site's
+  page is refused whatever it carries (the desktop as text, the agent's tools, `run`, `models`, `models/names`,
+  `session`); the page itself is static under `/pelorus/`. A run hands
+  the model the session user's reach: input through Computer Use, and the `shell` tool and the `apps` tool where
+  `--command-enabled` allows it (`pelorus/apps.rs`: the apps panel's jobs on the panel's own queue and rules, an
+  install only of a name the catalog lists), so what the model reads on screen is untrusted input steering the session user's own power; a model
+  that is talked into acting is the session user acting, never more. A saved configuration's endpoint is an
+  address the server fetches for the controller who saved it, which a locked `--pelorus` (`true|locked`) refuses
+  along with every change to the model; a stored key, the server's own or one kept from the interface, goes only
+  to the provider and endpoint it was stored with, so a model listing naming another address runs on the key it
+  sends or on none (`configs.rs`, `probe`). Keys: `--pelorus-api-key` from the settings; a key saved from the interface
+  and kept on the server, in `~/.config/selkies/pelorus.json` (mode 0600, so readable by the session user and by
+  anything running as that user, the agent's own shell among them); or a key sealed by the browser that saved it,
+  where that file holds only AES-GCM ciphertext under a non-extractable Web Crypto key kept in that browser's
+  IndexedDB (`keys.ts`), and the browser sends the opened key with each run and model listing, used for that request
+  alone and never written (`configs.rs`, `opened`). No listing returns a kept key. Sealing keeps the key from a
+  reader of the file and its copies; it is no defense against whoever controls the server, which receives every key
+  a run is sent and serves the page that opens them.
+- Local input: other accounts on the same host, through sockets and directories under `/tmp` and
+  `$XDG_RUNTIME_DIR` (interposers, CUPS, X11, Wayland, PulseAudio, D-Bus), and through a file-manager directory they
+  can write (planted names, FIFOs, set-ID files). `selkies session` keeps the session bus and the system bus it
+  starts, and its PulseAudio socket, which asks for no cookie, in a runtime directory of mode 0700 from the moment it
+  exists, whatever the umask (`--runtime-dir` makes the one it names so), so that directory's mode is their access
+  control; under `--host` the session joins the host's buses and sound server instead and starts none of these.
+  `selkies` run with no arguments serves the user's own desktop and home on `localhost:8080`, as that user
+  (`commands/standalone.rs`); every local account reaches the loopback addresses, so the login stays on, and the
+  program carries no password of its own: it refuses to start until the user sets one, as the server does.
+  `--basic-auth-password-file` reads the password from a file at startup, so it is in neither the environment nor
+  the command line another local account can read; the file's own mode is its access control. The single-file
+  executable (`commands/carried.rs`) has no run path, since one would name a directory beside wherever the file was
+  put. It unpacks its bundle and executes the server there only in a directory, and one within it, that the user owns
+  and no one else can write to, in the state home or, where programs cannot run from there, the temporary directory;
+  the tree is renamed into place whole, and its server has to match its SHA-256 digest before that. The screen is no account's to map: Xvfb starts without `-shmem`, whose
+  segment any local account could read and write, and shares its framebuffer (`SELKIES-FRAMEBUFFER`) only with a
+  local X client that may read the root, read-only.
+
+## Components that matter most / least
+- Most: authentication and role checks (a viewer or slot token must never reach input, files, the clipboard or
+  another role; a route takes the credentials its registration declares whatever its path, a request that presents
+  none is anonymous and never a controller, and a handler acting for a controller takes the gate's grant); the parsers of remote bytes in `crates/selkies-rtc` (one packet must not stall a tokio worker or a
+  task every client depends on); native decoder and FFI memory safety, RED bounds, Computer-Use token checks, and
+  peer-controlled sizes in pixelflux and pcmflux; the interposers' C code; file upload and download confinement:
+  the paths the file routes take (the file manager's, a recording's, a printed document's, a catalog icon's) resolve
+  through `FileRoot` (`files/confine.rs`) to a `Confined` path under their root, what a route serves, lists, takes,
+  or records into is opened from it by descriptor (`FileRoot::pin`, `pin_parent`, `open_dir_fd`) and never looked
+  up by name again, so a link swapped in after the check cannot lead it out; a recording creates each of its files
+  new (`O_EXCL`) there, at the first free name where the one asked for is taken, so it writes over no file, a start
+  that then fails included, and a name a request gives it (`/api/recording`, `/record_start`) ends in `.mp4`; a
+  recording's audio socket is `PIXELFLUX_RECORD_AUDIO` or the caller's argument, never a request's (`/record_start`
+  ignores an `audio_socket` in its body); and `crates/selkies/clippy.toml`
+  refuses a raw path write or a program start in the modules that handle requests unless an `#[expect]` there says
+  why.
+- In scope but lower: the web client (origin checks on `postMessage`, token handling), CI workflows and release
+  scripts, and what the images download at build time outside a signed apt repository: the desktop image takes the
+  proot-apps release checked against the digest GitHub records for it.
+- In scope but lower, too: the `selkies-desktop` shell (`crates/selkies-desktop`), its own process the server
+  starts under `--desktop`, whose control socket sits in the session's `$XDG_RUNTIME_DIR` and whose file manager
+  decodes images and scans directories under the session user's home; it is kept out of the stream's process for
+  that reason. Besides the commands a session user's `selkies-desktop --menu` and the like send it, the window
+  manager writes one there itself, `bar-attached`, a list of display corners each with a flag (`ipc.rs`,
+  `parse_bar_edges`): a word that does not read is skipped, and what reads only moves the bars of the displays it
+  names. One command is answered: `describe`, which returns every control the shell shows (its menus' entries, the
+  file names in its file manager's view, its text fields' contents) as JSON on the same connection, what any process
+  of the session user could read off the screen; under `--pelorus` the server sends it and reads the answer, from
+  whatever process holds the socket, as untrusted as the screen's text, cut to 4 MiB and 800 ms
+  (`pelorus/surfaces.rs`). The other way, the shell writes where its desktop icons stand to `$XDG_RUNTIME_DIR/selkies-desktop/icons`,
+  which the window manager reads on a click over the desktop (`selkies-draw/src/desktop_icons.rs`): a line that
+  does not read is skipped, and what reads only decides whether that click also runs the root's bindings. Its settings layer an image's `/etc/xdg/selkies-desktop/config` under the user's file and the
+  `SELKIES_DESKTOP_<KEY>` environment over both; the `terminals`, `run_command`, and `settings` keys only leave
+  entries out of its menus and its launcher, which the session user can still get around by running a program
+  any other way, so an image that must keep a user from a terminal removes the binaries' permissions as well.
+- In scope but lower, as well: the TURN REST credential service (`crates/selkies-turn-rest`, the `turn-rest`
+  image), a process and a listener of its own (port 8008) that no desktop runs. Its one route answers any peer
+  that reaches it with a time-limited TURN credential, or, with `TURN_API_KEY` set, only a request carrying that
+  key (compared in constant time). It holds the TURN server's shared secret, which no response carries; a request
+  chooses only the user name, the transport, and the TLS flag of the credential, never the relay or the lifetime,
+  and its body is read up to 1 MiB. Without a key it mints for whoever reaches it, by design: such a deployment
+  keeps it on a private network or behind a proxy.
+- Out of scope: `website/`, `docs/`, `infra/`, and the prebuilt third-party wheels and patches in `addons/base`.
+
+## How to exercise it
+- `cargo test --workspace` runs the server's own tests in process, and they show how to drive the token table
+  (`http/tokens.rs`), the auth gate and the routes over a real loopback listener (`http/route_tests.rs`), the file
+  routes' confinement (`files/route_tests.rs`), and the input dispatcher and its authority (`input/tests.rs`). It
+  builds pixelflux and pcmflux, so it needs the native libraries they build against (the packages
+  `scripts/ci/server-build-deps.sh` installs). Six tests need a network interface besides loopback and fail without
+  one, as in a container started with `--network none`: the two ICE topology tests in
+  `crates/selkies-rtc/src/ice/tests.rs` for their host candidates, the mDNS test in `ice/mdns.rs` beside them, and
+  the three tests in `crates/selkies/src/webrtc/tests.rs` that hold a peer gathering against a silent STUN server.
+- The access rules have generated tests to start a reproducer from: in `http/route_tests.rs`,
+  `every_declared_route_answers_every_credential_as_declared` (every declared route, each credential, every auth
+  mode, through the real gate) and `BELOW_CONTROLLER` (every route declared short of a controller's, with why); in
+  `input/authority.rs`, `every_entry_is_enforced_for_every_sender` and the pinned viewer and collaborator sets; and
+  `files::confine::seam`, which swaps a name between the confinement's check and the act that follows it
+  (`files/route_tests.rs`, `a_name_swapped_after_the_check_is_not_followed`).
+- `cargo xtask suites --tier unit` runs offline from the source tree, as the unprivileged `tester` user the image
+  creates, since some suites check that permission errors are handled; the unit tier's audits
+  (`tests/tools/*_audit.ts`, run by `node`) drive the web client's modules and the interposers (`tests/tools` builds
+  a uinput shim and a V4L2 probe).
+- The parsers of what a WebRTC peer sends can be called directly from `crates/selkies-rtc`: `ice::stun::parse`,
+  `rtp::RtpPacket::parse` and `rtp::RtcpPacket::parse`, `sctp::Sctp::handle_packet`, `sdp::SessionDescription::parse`.
+  `crates/selkies-rtc/fuzz` drives each the way the server does (`cargo fuzz run rtp|sctp|sdp|stun` on a nightly
+  toolchain, seeds in `fuzz/seeds/<target>`).
+- The scanner also runs pixelflux with `--features python` and with `--no-default-features --features openh264`,
+  and pcmflux with `--features python`. The pixelflux suites cover SPS/webcam decoding, Computer-Use requests, and
+  VA-API through a pure-Rust mock driver; pcmflux covers RED parsing and Ogg page construction and round trips.
+  GPU, render-node, encoder-device, and physical sound-server tests remain `#[ignore]` without their hardware.
+  `crates/pixelflux/fuzz` drives the SPS reads and the frame-kind reads the webcam uplink runs on a client's
+  bitstream (`sps`, `keyframe`), and `crates/pcmflux/fuzz` drives RED, beside the WebRTC targets. DTLS and SRTP
+  are parsed by the pinned `rtc-dtls` and `rtc-srtp` crates, not here, so they have no target of their own.
+- The full server needs a display, PulseAudio and a GPU or software encoder; reproducers that need no display are
+  preferred.
+
+## How you rate severity
+- Critical: an unauthenticated peer gains input, files, the clipboard or code execution on a deployment with
+  authentication on; memory corruption in the C interposers that a remote or other local user controls.
+- High: escalation between roles (viewer or slot token to input, files or the clipboard; any token to the master
+  token's powers); one message or packet from an unauthenticated or viewer peer that blocks a tokio worker or a task
+  every client depends on for seconds or more, repeatably; a cross-origin page that injects input or reads the stream or a token.
+- Medium: another local account reaching the session through shared sockets or directories; resource exhaustion
+  that needs an authenticated session or is bounded; secrets in logs at INFO or above; mutable unverified fetches in
+  release builds.
+- Low: secrets in DEBUG logs; hardening without a demonstrated crossing.
+
+## Anything to leave alone
+- A controller can do whatever the desktop user can: that is the product. Shell commands from the client
+  (`command_enabled`, off by default) are a feature when the operator turns them on, and so are the apps panel's
+  requests under the same setting (the `apps,<json>` verb, controller-only and held to secure mode's input token
+  like `cmd`: `input/handler.rs` `apps_request`, `session_screens/app_jobs.rs`). Those name an operation and an
+  application and never a command line: the name is checked against what the runner takes as one application
+  (`valid_app_name`, never `all` or an option) and passed to `selkies-proot` as an argument, a launch as well as a
+  job, so no app name reaches a shell; every page of the session is told each job's output. The catalog they are
+  listed from is the operator's (`--apps-catalog`): a URL the page and, for Pelorus, the server fetch, or a file
+  the server serves under `/api/apps/` behind the session's login, icons only from the `img/` directory beside it
+  (`files/apps.rs` `icon_path`).
+- With authentication turned off (no password, no tokens), any connector controls the desktop by design; operators
+  front such deployments with their own proxy.
+- The documented placeholder container password (`mypasswd`), which the base image sets for its operator to
+  change, and the turn-rest addon's public openrelay secret are intentional; the `selkies` program itself carries
+  no password.
+- Reports should name the file and line, give a reproducer runnable against the source tree, and propose a patch.

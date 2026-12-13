@@ -1,0 +1,59 @@
+# Build the goIRL web client (goirl/build-web.sh) and, for a goirl-v* tag,
+# publish it as a release asset with its SHA-256. The goIRL desktop image
+# installs an unmodified upstream Selkies release bundle and serves this
+# client from it through SELKIES_WEB_ROOT.
+name: goIRL web client
+
+on:
+  push:
+    tags: ["goirl-v*"]
+  pull_request:
+    paths:
+      - "goirl/**"
+      - "web/**"
+      - ".github/workflows/goirl-web.yaml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "26"
+      - name: Install rsvg-convert
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends librsvg2-bin
+      - name: Build
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          if [ "${GITHUB_REF_TYPE}" = tag ]; then version="${GITHUB_REF_NAME#goirl-v}"; else version="0.0.0-${GITHUB_SHA::7}"; fi
+          echo "VERSION=${version}" >> "$GITHUB_ENV"
+          sh goirl/build-web.sh "${version}"
+      - name: Check the web client
+        run: |
+          (cd web/selkies-web-core && npm run typecheck)
+          (cd web/selkies-dashboard && npm run lint)
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: goirl-selkies-web-${{ env.VERSION }}
+          path: |
+            dist/goirl-selkies-web-*.tar.gz
+            dist/goirl-selkies-web-*.tar.gz.sha256
+      - name: Publish the release
+        if: github.ref_type == 'tag'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "${GITHUB_REF_NAME}" -R "${GITHUB_REPOSITORY}" \
+            --title "goIRL web client ${VERSION}" \
+            --notes "goIRL web client for upstream Selkies, built from ${GITHUB_SHA}. Serve the unpacked directory with SELKIES_WEB_ROOT." \
+            "dist/goirl-selkies-web-${VERSION}.tar.gz" "dist/goirl-selkies-web-${VERSION}.tar.gz.sha256"

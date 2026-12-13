@@ -1,0 +1,80 @@
+/*
+ * This Source Code Form is subject to the terms of the Mozilla Public
+ * License, v. 2.0. If a copy of the MPL was not distributed with this
+ * file, You can obtain one at https://mozilla.org/MPL/2.0/.
+ */
+
+/**
+ * Root of the primary-display dashboard: the theme (which a pick of its user's
+ * also hands the desktop as its color scheme), the shared state, the
+ * stream settings, and under them the layout the page shows beside what
+ * every layout shares: the dialogs, the stats over the stream (the layout's
+ * own, from its registry entry), the placement
+ * arrows, the on-screen keyboard button, the notices, and the toaster. The
+ * chrome is portaled into the dashboard root main.tsx creates over the
+ * stream; a viewer, or `ui_show_sidebar` off, gets no layout at all, only
+ * the floating touch-gamepad toggle on a touch client.
+ * @module
+ */
+import * as React from "react";
+import ReactDOM from "react-dom";
+import { ThemeProvider } from "@/components/ui/theme-provider";
+import { TooltipProvider } from "@/components/ui/tooltip";
+import { Apps } from "@/panels/apps";
+import { FilesDialog } from "@/panels/files";
+import { VirtualKeyboardButton } from "@/panels/gamepads";
+import { ConnectionIndicator, Notices, Toaster } from "@/panels/notices";
+import { ViewerControls } from "@/panels/viewer-controls";
+import { ScreenPlacement } from "@/panels/screen-placement";
+import { SettingsProvider } from "@/state/settings-context";
+import { DashboardProvider, useDashboard } from "@/state/dashboard";
+import { useBarPrefs } from "@/layouts/actions";
+import { DesktopColorScheme } from "@/panels/appearance";
+
+/** The layout and what sits beside it, read from the shared state. */
+function Chrome() {
+  const d = useDashboard();
+  // Mirrored on the document so the surface tokens tint (`index.css` rules)
+  // ahead of whichever panel the layout draws next.
+  const { translucency } = useBarPrefs();
+  React.useEffect(() => {
+    document.documentElement.dataset.translucency = String(translucency);
+  }, [translucency]);
+  const { component: Layout, stats: Stats } = d.layout;
+  if (d.isViewer) return <ViewerControls />;
+  if (!d.renderable.chrome) return null;
+  return (
+    <>
+      <Layout />
+      <ScreenPlacement />
+      <VirtualKeyboardButton />
+      {d.statsOpen && !d.isSecondaryDisplay && d.renderable.stats && <Stats />}
+      {d.dialog === "apps" && <Apps isOpen onClose={d.closeDialog} />}
+      {d.dialog === "files" && <FilesDialog open onOpenChange={(open) => { if (!open) d.closeDialog(); }} />}
+    </>
+  );
+}
+
+interface AppProps {
+  /** Element the dashboard chrome is portaled into. */
+  dashboardRoot: Element;
+}
+
+/** Wraps the chrome in the providers every panel relies on. */
+export default function App({ dashboardRoot }: AppProps) {
+  return (
+    <ThemeProvider defaultTheme="dark" storageKey="theme">
+      <DesktopColorScheme />
+      <DashboardProvider>
+        <SettingsProvider>
+          <TooltipProvider>
+            {ReactDOM.createPortal(<Chrome />, dashboardRoot)}
+            <ConnectionIndicator />
+            <Notices />
+            <Toaster />
+          </TooltipProvider>
+        </SettingsProvider>
+      </DashboardProvider>
+    </ThemeProvider>
+  );
+}
