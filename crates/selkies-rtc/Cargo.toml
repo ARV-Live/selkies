@@ -1,0 +1,63 @@
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+[package]
+name = "selkies-rtc"
+description = "The Selkies WebRTC stack: ICE, DTLS, SRTP, RTP, SCTP, SDP, and signaling over the rtc-* sans-IO crates"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lints]
+workspace = true
+
+[lib]
+name = "selkies_rtc"
+path = "src/lib.rs"
+
+[dependencies]
+rtc-sctp = "=0.21.1"
+rtc-sdp = "=0.21.1"
+rtc-shared = "=0.21.1"
+rtc-ice = { version = "=0.21.1", default-features = false }
+rtc-stun = { version = "=0.21.1", default-features = false }
+rtc-turn = { version = "=0.21.1", default-features = false }
+rtc-dtls = { version = "=0.21.1", default-features = false, features = ["crypto-aws-lc-rs"] }
+rtc-srtp = { version = "=0.21.1", default-features = false }
+rtc-crypto = { version = "=0.21.1", default-features = false }
+rtc-mdns = "=0.21.1"
+sansio = "1"
+base64 = "0.23"
+percent-encoding = "2"
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
+rustls-native-certs = "0.8"
+aws-lc-rs = { version = "1.19", default-features = false, features = ["aws-lc-sys"] }
+aws-lc-sys = "0.47"
+tokio-rustls = { version = "0.26", default-features = false, features = ["aws_lc_rs", "tls12"] }
+socket2 = "0.6"
+log = { version = "0.4", features = ["std"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["full"] }
+bytes = "1"
+thiserror = "2"
+rand = "0.10"
+libc = "0.2"
+memchr = "2"
+
+[dev-dependencies]
+# Criterion's API, timed by CodSpeed's instrument under `cargo codspeed` (.github/workflows/codspeed.yaml,
+# which installs the cargo-codspeed of the same version) and by Criterion under `cargo bench`.
+criterion = { package = "codspeed-criterion-compat", version = "6.0.0" }
+rtc-crypto = { version = "=0.21.1", default-features = false, features = ["test-support"] }
+rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs", "pem"] }
+crc32c = "0.6"
+rtc-rtp = "=0.21.1"
+rtc-rtcp = "=0.21.1"
+
+[[bench]]
+name = "hot_paths"
+harness = false

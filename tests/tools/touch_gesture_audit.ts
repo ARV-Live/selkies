@@ -1,0 +1,811 @@
+/*
+ * This Source Code Form is subject to the terms of the Mozilla Public
+ * License, v. 2.0. If a copy of the MPL was not distributed with this
+ * file, You can obtain one at https://mozilla.org/MPL/2.0/.
+ */
+
+/**
+ * What the client puts on the wire for touch gestures, on a virtual clock.
+ * Trackpad mode turns a touchscreen into a laptop touchpad: a tap has to click
+ * as the finger lifts, since holding the press back until the double-tap window
+ * closes is latency every click pays, and only the release may wait on what the
+ * next touch turns out to be -- a drag, or the second click of a double click.
+ *
+ * Prints one PASS/FAIL line per check and exits non-zero if any failed.
+ * @module
+ */
+
+import { Input } from '../../web/selkies-web-core/lib/input.ts';
+import { type StandIn, type VirtualTimer, standIn } from './stand_in.ts';
+
+let failed = 0;
+
+/** Prints one check's line and counts a failure. */
+function check(label: string, ok: boolean, detail: unknown = ''): void {
+    if (!ok) failed++;
+    console.log(`${ok ? 'PASS' : 'FAIL'}  [touch-gestures] ${label}  ${String(detail)}`);
+}
+
+// --- a virtual clock --------------------------------------------------------
+let now = 1000;
+let timers: VirtualTimer[] = [];
+let timerSeq = 0;
+Object.defineProperty(globalThis, 'performance', { value: { now: () => now }, configurable: true });
+Object.assign(globalThis, {
+    setTimeout: (fn: () => void, ms = 0) => {
+        const id = ++timerSeq;
+        timers.push({ id, at: now + Math.max(0, ms), fn });
+        return id;
+    },
+    clearTimeout: (id: number) => { timers = timers.filter((t) => t.id !== id); },
+    setInterval: () => 0,
+    clearInterval: () => {},
+});
+Date.now = () => now;
+
+/** Runs every timer due within `ms`, in order, then leaves the clock there. */
+function advance(ms: number): void {
+    const end = now + ms;
+    for (;;) {
+        timers.sort((a, b) => a.at - b.at || a.id - b.id);
+        const next = timers[0];
+        if (!next || next.at > end) break;
+        timers.shift();
+        now = next.at;
+        next.fn();
+    }
+    now = end;
+}
+
+/** Holds the main thread for `ms`: the timers that fell due meanwhile run late, as it frees. */
+function stall(ms: number): void {
+    now += ms;
+    const due = timers.filter((t) => t.at <= now).sort((a, b) => a.at - b.at || a.id - b.id);
+    timers = timers.filter((t) => t.at > now);
+    for (const t of due) t.fn();
+}
+
+// --- a page with nothing but an overlay element -----------------------------
+const element: StandIn<HTMLElement> = {
+    style: { setProperty() {} },
+    classList: { contains: () => false },
+    contains: (node) => node === element,
+    getBoundingClientRect: () => ({ left: 0, top: 0, width: 1280, height: 720 }),
+    offsetWidth: 1280,
+    offsetHeight: 720,
+    focus() {},
+};
+Object.assign(globalThis, {
+    window: {
+        devicePixelRatio: 1,
+        requestAnimationFrame: () => 0,
+        addEventListener() {},
+        removeEventListener() {},
+        location: { origin: 'http://localhost' },
+    } satisfies StandIn<Window>,
+});
+Object.assign(globalThis, {
+    document: {
+        createElement: () => ({ style: {}, getContext: () => ({}) }) satisfies StandIn<HTMLCanvasElement>,
+        body: { appendChild() {} },
+        getElementById: () => null,
+        pointerLockElement: null,
+        activeElement: null,
+    } satisfies StandIn<Document>,
+});
+
+/** What an input sent, with when on the audit's clock. */
+type Sent = Array<[at: number, message: string]>;
+
+/** One finger of a touch event. */
+interface Finger {
+    identifier: number;
+    clientX: number;
+    clientY: number;
+    screenX: number;
+    screenY: number;
+    /** `stylus` where iPadOS reports a Pencil. */
+    touchType?: string;
+}
+
+/** The directions a scroll notch goes, as `Notches` names them. */
+const NOTCH_NAMES = ['down', 'up', 'left', 'right'] as const;
+
+/** Scroll notches per direction. */
+interface Notches {
+    down: number;
+    up: number;
+    left: number;
+    right: number;
+}
+
+/** A fresh Input in trackpad mode (or direct touch), recording what it sends. */
+function makeInput(trackpad = true): { input: Input; sent: Sent } {
+    const sent: Sent = [];
+    const input = new Input(standIn<HTMLElement>(element), (msg) => sent.push([now, msg]));
+    input.sendMotion = (msg) => sent.push([now, msg]);
+    input.inputAttached = true;
+    input.setTrackpadMode(trackpad);
+    sent.length = 0;
+    return { input, sent };
+}
+
+const touch = (id: number, x: number, y: number): Finger => ({ identifier: id, clientX: x, clientY: y, screenX: x, screenY: y });
+
+/**
+ * Dispatches one touch event of `type` whose changed touches are `changed` and whose live touches
+ * are `live`, stamped with the clock or with `stamp`, when the finger moved before its handler ran.
+ */
+function fire(input: Input, type: string, changed: Finger[], live: Finger[], stamp = now): void {
+    const event = {
+        type, changedTouches: changed, touches: live, target: element, timeStamp: stamp,
+        preventDefault() {}, stopPropagation() {},
+    };
+    input._handleTouchEvent(standIn<TouchEvent>(event));
+}
+
+/** The left-button transitions on the wire, as [time, 'down'|'up'], from the mask each message carries. */
+function leftTransitions(sent: Sent, bit = 1): Array<[at: number, edge: string]> {
+    const out: Array<[at: number, edge: string]> = [];
+    let held = false;
+    for (const [t, msg] of sent) {
+        const p = msg.split(',');
+        if (p[0] !== 'm' && p[0] !== 'm2') continue;
+        const down = (Number(p[3]) & bit) !== 0;
+        if (down !== held) {
+            out.push([t, down ? 'down' : 'up']);
+            held = down;
+        }
+    }
+    return out;
+}
+
+// --- a tap clicks as the finger lifts -------------------------------------
+{
+    const { input, sent } = makeInput();
+    const t = touch(1, 400, 300);
+    fire(input, 'touchstart', [t], [t]);
+    advance(80);
+    const lift = now;
+    fire(input, 'touchend', [t], []);
+    const atLift = leftTransitions(sent);
+    check('a trackpad tap presses the button as the finger lifts',
+          atLift.length === 1 && atLift[0][1] === 'down' && atLift[0][0] === lift,
+          JSON.stringify(atLift));
+    advance(1000);
+    const all = leftTransitions(sent);
+    check('and releases it within the tap window',
+          all.length === 2 && all[1][1] === 'up' && all[1][0] - lift <= 250,
+          JSON.stringify(all.map(([ts, s]) => [ts - lift, s])));
+}
+
+// --- a quick double tap is a double click ---------------------------------
+{
+    const { input, sent } = makeInput();
+    const a = touch(1, 400, 300);
+    fire(input, 'touchstart', [a], [a]);
+    advance(70);
+    fire(input, 'touchend', [a], []);
+    advance(90);
+    const b = touch(2, 402, 301);
+    fire(input, 'touchstart', [b], [b]);
+    advance(70);
+    fire(input, 'touchend', [b], []);
+    advance(1000);
+    const all = leftTransitions(sent).map(([, s]) => s);
+    check('a double tap sends two clicks', all.join(',') === 'down,up,down,up', all.join(','));
+}
+
+// --- a tap then a touch that moves drags ----------------------------------
+{
+    const { input, sent } = makeInput();
+    const a = touch(1, 400, 300);
+    fire(input, 'touchstart', [a], [a]);
+    advance(70);
+    fire(input, 'touchend', [a], []);
+    advance(100);
+    let b = touch(2, 400, 300);
+    fire(input, 'touchstart', [b], [b]);
+    for (let i = 1; i <= 10; i++) {
+        advance(16);
+        b = touch(2, 400 + 6 * i, 300);
+        fire(input, 'touchmove', [b], [b]);
+    }
+    fire(input, 'touchend', [b], []);
+    advance(1000);
+    const all = leftTransitions(sent).map(([, s]) => s);
+    const draggedMoves = sent.filter(([, m]) => m.startsWith('m2,') && Number(m.split(',')[1]) > 0 &&
+                                               (Number(m.split(',')[3]) & 1)).length;
+    check('a tap then a touch that moves is one press held through the drag',
+          all.join(',') === 'down,up' && draggedMoves >= 5, `${all.join(',')} moves=${draggedMoves}`);
+}
+
+// --- a second finger never scrolls with the button held -------------------
+{
+    const { input, sent } = makeInput();
+    const a = touch(1, 400, 300);
+    fire(input, 'touchstart', [a], [a]);
+    advance(70);
+    fire(input, 'touchend', [a], []);
+    advance(60);
+    const b = touch(2, 400, 300);
+    fire(input, 'touchstart', [b], [b]);
+    advance(30);
+    const c = touch(3, 500, 300);
+    fire(input, 'touchstart', [c], [b, c]);
+    for (let i = 1; i <= 10; i++) {
+        advance(16);
+        fire(input, 'touchmove', [touch(2, 400, 300 - 10 * i), touch(3, 500, 300 - 10 * i)],
+             [touch(2, 400, 300 - 10 * i), touch(3, 500, 300 - 10 * i)]);
+    }
+    fire(input, 'touchend', [touch(2, 400, 200), touch(3, 500, 200)], []);
+    advance(1000);
+    const held = sent.filter(([, m]) => m.startsWith('m2,') && Number(m.split(',')[4]) > 0 &&
+                                        (Number(m.split(',')[3]) & 1));
+    const all = leftTransitions(sent).map(([, s]) => s);
+    check('a two-finger scroll after a tap scrolls with the button up, and leaves it up',
+          held.length === 0 && all[all.length - 1] === 'up', `${all.join(',')} held-scrolls=${held.length}`);
+}
+
+// --- two-finger scroll follows finger travel -------------------------------
+
+/** Scroll notches on the wire per direction, from each rising edge of a scroll bit times its magnitude. */
+function notches(sent: Sent): Notches {
+    const bits: Notches = { down: 8, up: 16, left: 64, right: 128 };
+    const out: Notches = { down: 0, up: 0, left: 0, right: 0 };
+    let prev = 0;
+    for (const [, msg] of sent) {
+        const p = msg.split(',');
+        if (p[0] !== 'm' && p[0] !== 'm2') continue;
+        const mask = Number(p[3]);
+        for (const name of NOTCH_NAMES) {
+            const bit = bits[name];
+            if ((mask & bit) && !(prev & bit)) out[name] += Number(p[4]);
+        }
+        prev = mask;
+    }
+    return out;
+}
+
+/** Two fingers 100 px apart travel (dx, dy) in `steps` equal touchmoves. */
+function swipe(input: Input, dx: number, dy: number, steps: number, x0 = 400, y0 = 500): void {
+    const a = touch(1, x0, y0);
+    const b = touch(2, x0 + 100, y0);
+    fire(input, 'touchstart', [a], [a]);
+    advance(5);
+    fire(input, 'touchstart', [b], [a, b]);
+    for (let i = 1; i <= steps; i++) {
+        advance(8);
+        const pa = touch(1, x0 + dx * i / steps, y0 + dy * i / steps);
+        const pb = touch(2, x0 + 100 + dx * i / steps, y0 + dy * i / steps);
+        fire(input, 'touchmove', [pa, pb], [pa, pb]);
+    }
+    advance(8);
+    const ea = touch(1, x0 + dx, y0 + dy);
+    const eb = touch(2, x0 + 100 + dx, y0 + dy);
+    fire(input, 'touchend', [ea, eb], []);
+    advance(500);
+}
+
+for (const trackpad of [true, false]) {
+    const mode = trackpad ? 'trackpad' : 'direct touch';
+    const counts: Array<[label: string, notches: Notches]> = [];
+    const strokes: Array<[steps: number, label: string]> = [[10, '10 x 20 px'], [40, '40 x 5 px'], [100, '100 x 2 px'], [200, '200 x 1 px']];
+    for (const [steps, label] of strokes) {
+        const { input, sent } = makeInput(trackpad);
+        swipe(input, 0, -200, steps);
+        counts.push([label, notches(sent)]);
+    }
+    const downs = counts.map(([, n]) => n.down);
+    check(`${mode}: a 200 px two-finger scroll is as long in any number of events`,
+          Math.max(...downs) - Math.min(...downs) <= 1 && Math.min(...downs) >= 3,
+          counts.map(([l, n]) => `${l}: ${n.down}`).join('; '));
+    check(`${mode}: fingers moving up scroll down, and only down`,
+          counts.every(([, n]) => n.up === 0 && n.left === 0 && n.right === 0),
+          JSON.stringify(counts[0][1]));
+    {
+        const { input, sent } = makeInput(trackpad);
+        swipe(input, 0, -60, 120);
+        const n = notches(sent);
+        check(`${mode}: a slow scroll, half a pixel per event, still scrolls`, n.down === 1, JSON.stringify(n));
+    }
+    {
+        const { input, sent } = makeInput(trackpad);
+        swipe(input, -200, 0, 40);
+        const n = notches(sent);
+        check(`${mode}: fingers moving left scroll right, as the content follows them`,
+              n.right >= 3 && n.left === 0 && n.up === 0 && n.down === 0, JSON.stringify(n));
+    }
+    {
+        const { input, sent } = makeInput(trackpad);
+        swipe(input, 45, -300, 60);
+        const n = notches(sent);
+        check(`${mode}: the drift of a vertical scroll does not scroll sideways`,
+              n.down >= 5 && n.left === 0 && n.right === 0, JSON.stringify(n));
+    }
+}
+
+// --- the finger left over from a multi-finger gesture ----------------------
+
+/** Net relative motion on the wire, in server pixels. */
+function travel(sent: Sent): [x: number, y: number] {
+    let x = 0;
+    let y = 0;
+    for (const [, msg] of sent) {
+        const p = msg.split(',');
+        if (p[0] === 'm2') { x += Number(p[1]); y += Number(p[2]); }
+    }
+    return [x, y];
+}
+
+/** Two fingers scroll 100 px up, then one lifts and the other stays down. */
+function scrollThenLiftOne(input: Input): void {
+    const a = touch(1, 400, 500);
+    const b = touch(2, 500, 500);
+    fire(input, 'touchstart', [a], [a]);
+    advance(5);
+    fire(input, 'touchstart', [b], [a, b]);
+    for (let i = 1; i <= 10; i++) {
+        advance(16);
+        fire(input, 'touchmove', [touch(1, 400, 500 - 10 * i), touch(2, 500, 500 - 10 * i)],
+             [touch(1, 400, 500 - 10 * i), touch(2, 500, 500 - 10 * i)]);
+    }
+    advance(16);
+    fire(input, 'touchend', [touch(2, 500, 400)], [touch(1, 400, 400)]);
+}
+{
+    const { input, sent } = makeInput();
+    scrollThenLiftOne(input);
+    advance(30);
+    fire(input, 'touchmove', [touch(1, 404, 401)], [touch(1, 404, 401)]);
+    const rolled = travel(sent);
+    advance(300);
+    const before = travel(sent);
+    // Slowly, under the trackpad's acceleration, so the pointer travels as far as the finger
+    for (let i = 1; i <= 10; i++) {
+        advance(100);
+        fire(input, 'touchmove', [touch(1, 404 + 10 * i, 401)], [touch(1, 404 + 10 * i, 401)]);
+    }
+    const moved = travel(sent);
+    check('the finger left after a two-finger scroll moves the pointer again',
+          moved[0] - before[0] === 100 && moved[1] === before[1], `${moved[0] - before[0]},${moved[1] - before[1]}`);
+    check('but not while the other one is still leaving', rolled[0] === 0 && rolled[1] === 0, `${String(rolled)}`);
+    fire(input, 'touchend', [touch(1, 504, 401)], []);
+    advance(500);
+    const clicks = leftTransitions(sent);
+    check('and lifting it after moving it clicks nothing', clicks.length === 0, JSON.stringify(clicks));
+}
+{
+    // A two-finger tap whose fingers lift one after the other: one right click,
+    // and the last finger up is no left click.
+    const { input, sent } = makeInput();
+    const a = touch(1, 400, 500);
+    const b = touch(2, 500, 500);
+    fire(input, 'touchstart', [a], [a]);
+    advance(5);
+    fire(input, 'touchstart', [b], [a, b]);
+    advance(60);
+    fire(input, 'touchend', [b], [a]);
+    advance(40);
+    fire(input, 'touchend', [a], []);
+    advance(500);
+    check('a two-finger tap lifted one finger at a time is one right click',
+          leftTransitions(sent, 4).map(([, x]) => x).join(',') === 'down,up' && leftTransitions(sent).length === 0,
+          `right=${JSON.stringify(leftTransitions(sent, 4))} left=${JSON.stringify(leftTransitions(sent))}`);
+}
+{
+    const { input, sent } = makeInput();
+    const a = touch(1, 400, 500);
+    const b = touch(2, 460, 500);
+    const c = touch(3, 520, 500);
+    fire(input, 'touchstart', [a], [a]);
+    advance(5);
+    fire(input, 'touchstart', [b], [a, b]);
+    advance(5);
+    fire(input, 'touchstart', [c], [a, b, c]);
+    advance(60);
+    fire(input, 'touchend', [a, b, c], []);
+    advance(500);
+    const middle = leftTransitions(sent, 2).map(([, x]) => x).join(',');
+    check('a three-finger tap is a middle click, and nothing else',
+          middle === 'down,up' && leftTransitions(sent).length === 0 && leftTransitions(sent, 4).length === 0,
+          `middle=${middle} left=${leftTransitions(sent).length} right=${leftTransitions(sent, 4).length}`);
+}
+
+// --- trackpad motion goes out as the digitizer reports it -------------------
+{
+    // pointerrawupdate carries each sample as it arrives; the frame-aligned
+    // touchmove that reports the same travel afterwards adds nothing.
+    const { input, sent } = makeInput();
+    let t = touch(1, 300, 300);
+    fire(input, 'touchstart', [t], [t]);
+    const immediate = [];
+    for (let frame = 1; frame <= 5; frame++) {
+        for (let i = 1; i <= 4; i++) {
+            advance(4);
+            const x = 300 + (frame - 1) * 20 + 5 * i;
+            const before = sent.length;
+            input._handleRawPointerUpdate(standIn<PointerEvent>({ type: 'pointerrawupdate', pointerType: 'touch', isPrimary: true,
+                                            clientX: x, clientY: 300, target: element }));
+            immediate.push(sent.length > before);
+        }
+        t = touch(1, 300 + frame * 20, 300);
+        fire(input, 'touchmove', [t], [t]);
+    }
+    fire(input, 'touchend', [t], []);
+    advance(500);
+    const [x] = travel(sent);
+    check('trackpad motion from raw pointer updates goes out as each arrives',
+          immediate.every(Boolean), `${immediate.filter(Boolean).length}/${immediate.length}`);
+    check('and the touchmoves reporting the same travel add none', x === 100, `${x} of 100`);
+}
+
+// --- a pinch is Ctrl+wheel ---------------------------------------------------
+
+const CONTROL_L = 0xffe3;
+
+/**
+ * Zoom notches on the wire and whether every one went out under a Control
+ * that went down just before it and up right after.
+ */
+function zooms(sent: Sent): { in: number; out: number; wrapped: boolean; bare: number } {
+    let control = false;
+    let wrapped = true;
+    let prev = 0;
+    const out = { in: 0, out: 0, wrapped: true, bare: 0 };
+    for (const [, msg] of sent) {
+        const p = msg.split(',');
+        if (p[0] === 'kd' && Number(p[1]) === CONTROL_L) control = true;
+        if (p[0] === 'ku' && Number(p[1]) === CONTROL_L) control = false;
+        if (p[0] !== 'm' && p[0] !== 'm2') continue;
+        const mask = Number(p[3]);
+        const rise = (bit: number): boolean => (mask & bit) !== 0 && !(prev & bit);
+        if (rise(16) || rise(8)) {
+            if (!control) { wrapped = false; out.bare += Number(p[4]); }
+            if (rise(16)) out.in += Number(p[4]); else out.out += Number(p[4]);
+        }
+        prev = mask;
+    }
+    out.wrapped = wrapped && !control;
+    return out;
+}
+
+/** Two fingers, midpoint fixed, from `from` to `to` px apart in `steps` touchmoves. */
+function pinch(input: Input, from: number, to: number, steps: number): void {
+    const cx = 600;
+    const cy = 400;
+    const at = (d: number): Finger[] => [touch(1, cx - d / 2, cy), touch(2, cx + d / 2, cy)];
+    const [a0, b0] = at(from);
+    fire(input, 'touchstart', [a0], [a0]);
+    advance(5);
+    fire(input, 'touchstart', [b0], [a0, b0]);
+    for (let i = 1; i <= steps; i++) {
+        advance(16);
+        const pts = at(from + (to - from) * i / steps);
+        fire(input, 'touchmove', pts, pts);
+    }
+    advance(16);
+    const end = at(to);
+    fire(input, 'touchend', end, []);
+    advance(300);
+}
+
+for (const trackpad of [true, false]) {
+    const mode = trackpad ? 'trackpad' : 'direct touch';
+    {
+        const { input, sent } = makeInput(trackpad);
+        pinch(input, 100, 200, 30);
+        const z = zooms(sent);
+        check(`${mode}: spreading two fingers to twice apart zooms in by about five Ctrl+wheel notches`,
+              z.in >= 4 && z.in <= 5 && z.out === 0 && z.wrapped, JSON.stringify(z));
+    }
+    {
+        const { input, sent } = makeInput(trackpad);
+        pinch(input, 300, 150, 30);
+        const z = zooms(sent);
+        check(`${mode}: pinching them to half apart zooms out as far`,
+              z.out >= 4 && z.out <= 5 && z.in === 0 && z.wrapped, JSON.stringify(z));
+    }
+    {
+        const { input, sent } = makeInput(trackpad);
+        swipe(input, 0, -200, 40);
+        const keys = sent.filter(([, m]) => m.startsWith('kd,') || m.startsWith('ku,')).length;
+        check(`${mode}: a two-finger scroll is no pinch`, keys === 0, `${keys} key messages`);
+    }
+}
+
+/** A wheel event as the page receives it. */
+const wheel = (deltaY: number, ctrlKey: boolean, deltaMode = 0): WheelEvent => standIn<WheelEvent>({
+    type: 'wheel', deltaY, deltaX: 0, deltaMode, ctrlKey, target: element, preventDefault() {},
+});
+{
+    // Chromium's touchpad pinch: Ctrl+wheel steps of -100 ln(scale).
+    const { input, sent } = makeInput(false);
+    for (let i = 0; i < 20; i++) {
+        advance(16);
+        input._mouseWheelWrapper(wheel(-100 * Math.log(1.035), true));
+    }
+    advance(300);
+    const z = zooms(sent);
+    check('a touchpad pinch to twice the scale zooms in by about five Ctrl+wheel notches',
+          z.in >= 4 && z.in <= 5 && z.out === 0 && z.wrapped, JSON.stringify(z));
+}
+{
+    // A wheel turned under a Control the page never saw go down.
+    const { input, sent } = makeInput(false);
+    advance(2000);
+    input._mouseWheelWrapper(wheel(100, true));
+    advance(300);
+    const z = zooms(sent);
+    check('a wheel notch under an unseen Control is one Ctrl+wheel notch',
+          z.out === 1 && z.in === 0 && z.wrapped, JSON.stringify(z));
+}
+{
+    // Control held through the page: the wheel is the user's own Ctrl+wheel.
+    const { input, sent } = makeInput(false);
+    input._keyDownList.ControlLeft = CONTROL_L;
+    advance(2000);
+    input._mouseWheelWrapper(wheel(100, true));
+    advance(300);
+    const keys = sent.filter(([, m]) => m.startsWith('kd,') || m.startsWith('ku,')).length;
+    const n = notches(sent);
+    check('a wheel under a Control the page holds adds no Control of its own',
+          keys === 0 && n.down >= 1, `keys=${keys} ${JSON.stringify(n)}`);
+}
+
+// --- trackpad acceleration --------------------------------------------------
+// A finger's travel goes out as it is while it moves slowly, for aiming, and
+// grows with its speed, which is taken from the reports' own timestamps: the
+// same swipe goes as far whether the digitizer reports it in 10 events or 50.
+
+/** One finger's swipe of `px` along x in `n` reports `dt` ms apart, stamped; the x travel sent. */
+function accelSwipe(px: number, n: number, dt: number, speed?: number): number {
+    const { input, sent } = makeInput();
+    if (speed !== undefined) {
+        if (typeof input.setTrackpadSpeed !== 'function') return NaN;
+        input.setTrackpadSpeed(speed);
+    }
+    advance(1000);
+    const stamped = (type: string, t: Finger): TouchEvent => standIn<TouchEvent>({ type, changedTouches: [t], touches: type === 'touchend' ? [] : [t],
+        target: element, timeStamp: now, preventDefault() {}, stopPropagation() {} });
+    let t = touch(1, 100, 300);
+    input._handleTouchEvent(stamped('touchstart', t));
+    for (let i = 1; i <= n; i++) {
+        advance(dt);
+        t = touch(1, 100 + (px * i) / n, 300);
+        input._handleTouchEvent(stamped('touchmove', t));
+    }
+    input._handleTouchEvent(stamped('touchend', t));
+    advance(500);
+    return travel(sent)[0];
+}
+{
+    const slow = accelSwipe(100, 50, 20);
+    check('a slow finger (0.1 px/ms) moves the pointer as far as it travels', slow === 100, `${slow} of 100`);
+    const speeds = [0.1, 0.2, 0.4, 0.8, 1.6, 3.2];
+    const far = speeds.map((v) => accelSwipe(100, 20, 100 / 20 / v));
+    check('faster fingers move it further, up to three times', far.every((d, i) => i === 0 || d >= far[i - 1])
+          && far[0] === 100 && far[far.length - 1] >= 290 && far[far.length - 1] <= 300,
+          speeds.map((v, i) => `${v} px/ms: ${far[i]}`).join(', '));
+    const ten = accelSwipe(200, 10, 20);
+    const fifty = accelSwipe(200, 50, 4);
+    check('the same swipe goes as far in 10 reports as in 50', Math.abs(ten - fifty) <= 1, `${ten} and ${fifty}`);
+    const creep = accelSwipe(90, 300, 3);
+    check('the fraction of a pixel each slow report leaves is carried', creep === 90, `${creep} of 90`);
+    const doubled = accelSwipe(100, 50, 20, 2);
+    check('the trackpad speed setting scales the travel', doubled === 200, `${doubled} of 200`);
+}
+
+// --- a stylus is handled once ------------------------------------------------
+// iPadOS delivers an Apple Pencil both as pen pointer events and as touch
+// events whose `touchType` is `stylus`. The pen pointer path presses at
+// contact, so the touch path has to leave the stylus alone in direct mode;
+// in trackpad mode the pen pointer path sends nothing and the stylus is a
+// finger on the trackpad.
+
+/** A pen pointer event of `type` at (x, y), the tip down for a press and a move. */
+const pen = (type: string, x: number, y: number): PointerEvent => standIn<PointerEvent>({
+    type, pointerType: 'pen', isPrimary: true, button: type === 'pointerup' ? 0 : (type === 'pointerdown' ? 0 : -1),
+    buttons: type === 'pointerup' ? 0 : 1, clientX: x, clientY: y, screenX: x, screenY: y,
+    ctrlKey: false, shiftKey: false, target: element, timeStamp: now, preventDefault() {},
+});
+const stylus = (id: number, x: number, y: number): Finger => ({ ...touch(id, x, y), touchType: 'stylus' });
+
+/** One Pencil tap at (x, y) as iPadOS reports it: the pen pointer events around the touch events. */
+function pencilTap(input: Input, x: number, y: number): void {
+    const t = stylus(1, x, y);
+    input._handlePointerDown(pen('pointerdown', x, y));
+    fire(input, 'touchstart', [t], [t]);
+    advance(80);
+    input._handlePointerUp(pen('pointerup', x, y));
+    fire(input, 'touchend', [t], []);
+    advance(1000);
+}
+{
+    const { input, sent } = makeInput(false);
+    pencilTap(input, 400, 300);
+    const all = leftTransitions(sent).map(([, s]) => s).join(',');
+    check('direct touch: a stylus tap is one click', all === 'down,up', all);
+}
+{
+    const { input, sent } = makeInput(false);
+    const t = touch(1, 400, 300);
+    fire(input, 'touchstart', [t], [t]);
+    advance(80);
+    fire(input, 'touchend', [t], []);
+    advance(1000);
+    const all = leftTransitions(sent).map(([, s]) => s).join(',');
+    check('direct touch: a finger tap still clicks', all === 'down,up', all);
+}
+{
+    // The lift's handler runs late, the page's main thread busy: the tap is as long as the
+    // finger stayed down
+    const { input, sent } = makeInput(false);
+    const t = touch(1, 400, 300);
+    fire(input, 'touchstart', [t], [t]);
+    const lifted = now + 80;
+    advance(600);
+    fire(input, 'touchend', [t], [], lifted);
+    advance(1000);
+    const all = leftTransitions(sent).map(([, s]) => s).join(',');
+    check('direct touch: a tap whose lift is handled late still clicks', all === 'down,up', all);
+}
+{
+    const { input, sent } = makeInput(false);
+    const t = touch(1, 400, 300);
+    fire(input, 'touchstart', [t], [t]);
+    advance(500);
+    fire(input, 'touchend', [t], []);
+    advance(1000);
+    const all = leftTransitions(sent).map(([, s]) => s).join(',');
+    check('direct touch: a finger rested half a second and lifted clicks', all === 'down,up', all);
+}
+{
+    const { input, sent } = makeInput(false);
+    const t = touch(1, 400, 300);
+    fire(input, 'touchstart', [t], [t]);
+    advance(900);
+    fire(input, 'touchend', [t], []);
+    advance(1000);
+    const left = leftTransitions(sent).map(([, s]) => s).join(',');
+    const right = leftTransitions(sent, 4).map(([, s]) => s).join(',');
+    check('direct touch: one rested past the long press is a right click, and no left one',
+        right === 'down,up' && left === '', `right ${right}, left ${left}`);
+}
+{
+    // The main thread is busy past the long press, and its timer runs before the handler of a
+    // lift that came long before it
+    const { input, sent } = makeInput(false);
+    const t = touch(1, 400, 300);
+    fire(input, 'touchstart', [t], [t]);
+    const lifted = now + 100;
+    stall(900);
+    fire(input, 'touchend', [t], [], lifted);
+    advance(1000);
+    const left = leftTransitions(sent).map(([, s]) => s).join(',');
+    const right = leftTransitions(sent, 4).map(([, s]) => s).join(',');
+    check('direct touch: a tap lifted while the page is busy past the long press clicks, and no right one',
+        left === 'down,up' && right === '', `left ${left}, right ${right}`);
+}
+{
+    const { input, sent } = makeInput(false);
+    const t = touch(1, 400, 300);
+    fire(input, 'touchstart', [t], [t]);
+    const lifted = now + 900;
+    stall(2000);
+    fire(input, 'touchend', [t], [], lifted);
+    advance(1000);
+    const left = leftTransitions(sent).map(([, s]) => s).join(',');
+    const right = leftTransitions(sent, 4).map(([, s]) => s).join(',');
+    check('direct touch: a long press lifted while the page is busy is a right click, and no left one',
+        right === 'down,up' && left === '', `right ${right}, left ${left}`);
+}
+/** The left and the right clicks a direct touch sent, as 'down,up' each, and when the right one went down. */
+function clicks(sent: Sent): { left: string; right: string; rightAt: number | undefined } {
+    const right = leftTransitions(sent, 4);
+    return {
+        left: leftTransitions(sent).map(([, s]) => s).join(','),
+        right: right.map(([, s]) => s).join(','),
+        rightAt: right[0]?.[0],
+    };
+}
+for (const busy of [760, 790, 800, 2500]) {
+    // A quick tap, the main thread busy from the touch until just past the long press or long
+    // after it: its timer runs before the lift's handler, a little late or very late
+    const { input, sent } = makeInput(false);
+    const t = touch(1, 400, 300);
+    fire(input, 'touchstart', [t], [t]);
+    const lifted = now + 90;
+    stall(busy);
+    fire(input, 'touchend', [t], [], lifted);
+    advance(1000);
+    const { left, right } = clicks(sent);
+    check(`direct touch: a tap lifted at 90 ms, the page busy to ${busy} ms, clicks, and no right one`,
+        left === 'down,up' && right === '', `left ${left}, right ${right}`);
+}
+{
+    // The thread frees just short of the long press and is busy again through it: the wait for
+    // a lift still on its way runs late too
+    const { input, sent } = makeInput(false);
+    const t = touch(1, 400, 300);
+    fire(input, 'touchstart', [t], [t]);
+    const lifted = now + 90;
+    stall(720);
+    stall(130);
+    fire(input, 'touchend', [t], [], lifted);
+    advance(1000);
+    const { left, right } = clicks(sent);
+    check('direct touch: a tap whose lift waits out two busy spells clicks, and no right one',
+        left === 'down,up' && right === '', `left ${left}, right ${right}`);
+}
+{
+    // The touch's own handler ran a second after the finger came down, and the lift's soon
+    // after it, before the long press's timer: the finger rested past the long press
+    const { input, sent } = makeInput(false);
+    const t = touch(1, 400, 300);
+    fire(input, 'touchstart', [t], [t], now - 1000);
+    advance(100);
+    fire(input, 'touchend', [t], []);
+    advance(1000);
+    const { left, right } = clicks(sent);
+    check('direct touch: a press whose touch is handled late, lifted past the long press, right-clicks once, and no left one',
+        right === 'down,up' && left === '', `right ${right}, left ${left}`);
+}
+{
+    // The finger stays down through a busy spell past the long press, and lifts once the page is
+    // free again
+    const { input, sent } = makeInput(false);
+    const t = touch(1, 400, 300);
+    const touched = now;
+    fire(input, 'touchstart', [t], [t]);
+    stall(800);
+    advance(400);
+    fire(input, 'touchend', [t], []);
+    advance(1000);
+    const { left, right, rightAt } = clicks(sent);
+    check('direct touch: a press held through a busy spell right-clicks once as the page frees, and no left one',
+        right === 'down,up' && left === '' && rightAt !== undefined && rightAt - touched <= 900,
+        `right ${right} at ${rightAt === undefined ? '-' : rightAt - touched} ms, left ${left}`);
+}
+{
+    const { input, sent } = makeInput(false);
+    const t = touch(1, 400, 300);
+    const touched = now;
+    fire(input, 'touchstart', [t], [t]);
+    advance(1000);
+    fire(input, 'touchend', [t], []);
+    advance(1000);
+    const { left, right, rightAt } = clicks(sent);
+    check('direct touch: a long press on a free page right-clicks once at the long press, and no left one',
+        right === 'down,up' && left === '' && rightAt === touched + 750,
+        `right ${right} at ${rightAt === undefined ? '-' : rightAt - touched} ms, left ${left}`);
+}
+{
+    // A pinch anchored on a still finger, the moving one lifting first: the finger left behind
+    // lifts where it touched, short of a long press
+    const { input, sent } = makeInput(false);
+    const a = touch(1, 400, 300);
+    fire(input, 'touchstart', [a], [a]);
+    advance(5);
+    fire(input, 'touchstart', [touch(2, 500, 300)], [a, touch(2, 500, 300)]);
+    for (let i = 1; i <= 10; i++) {
+        advance(16);
+        const b = touch(2, 500 + 20 * i, 300);
+        fire(input, 'touchmove', [b], [a, b]);
+    }
+    advance(60);
+    fire(input, 'touchend', [touch(2, 700, 300)], [a]);
+    advance(200);
+    fire(input, 'touchend', [a], []);
+    advance(1000);
+    const all = leftTransitions(sent).map(([, s]) => s).join(',');
+    check('direct touch: the still finger of a pinch, lifted after the other, clicks nothing', all === '', all);
+}
+{
+    const { input, sent } = makeInput(true);
+    pencilTap(input, 400, 300);
+    const all = leftTransitions(sent).map(([, s]) => s).join(',');
+    check('trackpad: a stylus tap is one click', all === 'down,up', all);
+}
+
+process.exit(failed === 0 ? 0 : 1);

@@ -1,0 +1,47 @@
+name: Devcontainer feature
+
+# Validates and (on manual trigger) publishes the Selkies devcontainer feature.
+
+on:
+  pull_request:
+    paths:
+      - .devcontainer/**
+      - .github/workflows/devcontainer-feature.yaml
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Feature version to publish (semver, e.g. 1.1.0)
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    name: Validate feature with devcontainers/ci
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Validate devcontainer-feature.json files
+        uses: devcontainers/action@bef2cf2d1a019b00b45e184f83035e01bd1972f3 # v1
+        with:
+          validate-only: "true"
+          base-path-to-features: ".devcontainer/features/desktop-selkies"
+
+  publish:
+    name: Publish feature to GHCR
+    if: ${{ github.repository == 'selkies-project/selkies' && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' }}
+    needs: validate
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      packages: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Publish features
+        uses: devcontainers/action@bef2cf2d1a019b00b45e184f83035e01bd1972f3 # v1
+        with:
+          publish-features: "true"
+          base-path-to-features: ".devcontainer/features/desktop-selkies"
+          generate-docs: "false"

@@ -23,12 +23,19 @@
 
 set -e
 
+# The secret is the relay's only credential: refuse to start on a guessable one.
+if [ -z "${TURN_SHARED_SECRET}" ] || [ "${TURN_SHARED_SECRET}" = "changeme" ]; then
+    echo "Set TURN_SHARED_SECRET to a secret of your own, the one Selkies or the TURN-REST container mints credentials with." >&2
+    exit 1
+fi
+
 export TURN_EXTERNAL_IP="${TURN_EXTERNAL_IP:-$(detect_external_ip)}"
 
 # NOTE that the listening IP must be bound to only the IPs you will be responding to if not using "0.0.0.0" or "::".
 # Binding to the wrong IP(s) can result in connectivity issues that are difficult to trace.
 # Typically $(hostname -i) will return the primary IP to listen on.
 
+# shellcheck disable=SC2086  # TURN_EXTRA_ARGS carries whole flags, split on purpose
 turnserver \
     --verbose \
     --listening-ip="0.0.0.0" \
@@ -37,17 +44,16 @@ turnserver \
     --aux-server="0.0.0.0:${TURN_ALT_PORT:-8443}" \
     --aux-server="[::]:${TURN_ALT_PORT:-8443}" \
     --realm="${TURN_REALM:-example.com}" \
-    --external-ip="${TURN_EXTERNAL_IP:-$(dig -4 TXT +short @ns1.google.com o-o.myaddr.l.google.com 2>/dev/null | { read output; if [ -z "$output" ] || echo "$output" | grep -q '^;;'; then exit 1; else echo "$(echo $output | sed 's,\",,g')"; fi } || dig -6 TXT +short @ns1.google.com o-o.myaddr.l.google.com 2>/dev/null | { read output; if [ -z "$output" ] || echo "$output" | grep -q '^;;'; then exit 1; else echo "[$(echo $output | sed 's,\",,g')]"; fi } || hostname -I 2>/dev/null | awk '{print $1; exit}' || echo '127.0.0.1')}" \
+    --external-ip="${TURN_EXTERNAL_IP}" \
     --min-port="${TURN_MIN_PORT:-49152}" \
     --max-port="${TURN_MAX_PORT:-65535}" \
     --channel-lifetime="${TURN_CHANNEL_LIFETIME:--1}" \
     --use-auth-secret \
-    --static-auth-secret="${TURN_SHARED_SECRET:-changeme}" \
+    --static-auth-secret="${TURN_SHARED_SECRET}" \
     --no-cli \
-    --cli-password="$(tr -dc 'A-Za-z0-9' < /dev/urandom 2>/dev/null | head -c 24)" \
     --userdb="/tmp/turnserver-turndb" \
     --pidfile="/tmp/turnserver.pid" \
     --log-file="stdout" \
     --allow-loopback-peers \
     --prometheus \
-    ${TURN_EXTRA_ARGS} $@
+    ${TURN_EXTRA_ARGS} "$@"

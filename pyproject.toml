@@ -2,72 +2,52 @@
 # License, v. 2.0. If a copy of the MPL was not distributed with this
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+# The selkies wheel: the Selkies bundle repackaged (cargo xtask wheel),
+# the `selkies` executable with its payload beside it, reading its metadata
+# from here. Nothing in it is Python but the Jupyter entry point below, which
+# only a Jupyter server imports, so one py3-none wheel per platform installs on
+# any Python 3 and names no floor of its own. The maturin configuration is the
+# sdist's, whose wheel built from source carries the server alone.
 [build-system]
-requires = [
-    "setuptools>=42",
-    "wheel"
-]
-build-backend = "setuptools.build_meta"
+requires = ["maturin>=1.9,<2"]
+build-backend = "maturin"
 
 [project]
 name = "selkies"
-version = "0.0.0"
-authors = [
-    {name = "Dan Isla", email = "danisla@users.noreply.github.com"},
-    {name = "Seungmin Kim", email = "8457324+ehfd@users.noreply.github.com"},
-    {name = "Ryan Kuba", email = "ryankuba@gmail.com"},
-]
-description = "Open-Source Low-Latency Linux WebRTC HTML5 Remote Desktop and 3D Graphics / Game Streaming Platform with GStreamer"
+version = "0.0.0.dev0"
+authors = [{name = "Selkies Project", email = "pypi@linuxserver.io"}]
+description = "Open-Source Low-Latency Linux WebRTC HTML5 Remote Desktop and 3D Graphics / Game Streaming Platform"
 readme = "README.md"
 license = "MPL-2.0"
 classifiers = [
     "Programming Language :: Python :: 3",
 ]
-requires-python = ">=3.8"
-dependencies = [
-    "gputil",
-    "prometheus_client",
-    "msgpack",
-    "pynput",
-    "psutil",
-    "watchdog",
-    "Pillow",
-    # selkies-project/python-xlib (archive/master.zip) is gone (404, 12/2026).
-    # It differed from 0.33 only in Xlib/ext/randr.py; the portable bundle
-    # applies that change (addons/portable/build-bundle.sh).
-    "python-xlib==0.33",
-    "pixelflux",
-    "pcmflux",
-    "xkbcommon",
-    "distro",
-    "importlib-resources>=6.0; python_version < '3.9'",
-    # PulseAudio Microphone
-    "pulsectl-asyncio",
-    "pasimple",
-    # WebRTC
-    "aioice>=0.10.1,<1.0.0",
-    "av",
-    "cffi>=1.0.0",
-    "cryptography>=44.0.0",
-    "google-crc32c>=1.1",
-    "pyee>=13.0.0",
-    "pylibsrtp>=0.10.0",
-    "pyopenssl>=25.0.0",
-    "aiohttp>=3.7.0",
-    "aiofiles>=25.1.0",
+
+[project.optional-dependencies]
+# The Jupyter launcher item and route: `pip install selkies[jupyter]` beside the
+# Jupyter server that should offer the desktop
+jupyter = [
+    "jupyter-server-proxy>=4.1",
 ]
 
 [project.urls]
 Homepage = "https://github.com/selkies-project/selkies"
 "Bug Tracker" = "https://github.com/selkies-project/selkies/issues"
 
-[project.scripts]
-selkies = "selkies.__main__:main"
-selkies-resize = "selkies.display_utils:entrypoint"
+# Jupyter's server proxy reads this group: with jupyter-server-proxy installed
+# beside selkies, every Jupyter server gains a Selkies desktop at /selkies/
+[project.entry-points.jupyter_serverproxy_servers]
+selkies = "selkies.session:jupyter"
 
-# Package Static web files as part of distribution wheel
-[tool.setuptools.package-data]
-"selkies.selkies_web" = ["**/*"]
-
-[tool.setuptools.packages.find]
-where = ["src"]
+[tool.maturin]
+bindings = "bin"
+manifest-path = "crates/selkies/Cargo.toml"
+# The entry point's module
+python-source = "infra/wheel"
+# A wheel built from the sdist needs the complete workspace's native sources,
+# generated bindings and protocols, codec recipes and patches, vendored crates,
+# and the web client the server's build embeds from dist/web.
+include = [
+    { path = "crates/**/*", format = "sdist" },
+    { path = "dist/web/**/*", format = "sdist" },
+]
