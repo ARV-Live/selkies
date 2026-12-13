@@ -48,6 +48,27 @@ python3 -m venv "${STAGE}/venv"
 # 2. Install the selkies wheel produced earlier in the workflow.
 "${STAGE}/venv/bin/pip" install --no-cache-dir /work/bundle-stage/wheel/*.whl
 
+# 2b. The selkies-project fork of python-xlib that selkies used to pin is
+#     gone. Its only difference from PyPI 0.33: the RandR error classes
+#     derive from XError, so `except XError` around xrandr calls catches
+#     them. Apply exactly that, and fail if 0.33 no longer looks as expected.
+"${STAGE}/venv/bin/python" - <<'PY'
+import pathlib
+import Xlib.ext.randr as randr
+p = pathlib.Path(randr.__file__)
+s = p.read_text()
+names = ("BadRROutputError", "BadRRCrtcError", "BadRRModeError")
+for n in names:
+    old = "class %s(Exception): pass" % n
+    assert s.count(old) == 1, old
+    s = s.replace(old, "class %s(XError): pass" % n)
+anchor = "from Xlib.protocol import rq\n"
+assert s.count(anchor) == 1, anchor
+s = s.replace(anchor, anchor + "from Xlib.error import XError\n")
+p.write_text(s)
+print("patched", p)
+PY
+
 # 3. Drop in the launcher, README and VERSION prepared by the workflow.
 cp /work/bundle-stage/static/selkies-gstreamer-run "${STAGE}/selkies-gstreamer-run"
 chmod +x "${STAGE}/selkies-gstreamer-run"

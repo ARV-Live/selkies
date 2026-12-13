@@ -32,7 +32,10 @@ dependencies = [
     "psutil",
     "watchdog",
     "Pillow",
-    "python-xlib @ https://github.com/selkies-project/python-xlib/archive/master.zip",
+    # selkies-project/python-xlib (archive/master.zip) is gone (404, 12/2026).
+    # It differed from 0.33 only in Xlib/ext/randr.py; the portable bundle
+    # applies that change (addons/portable/build-bundle.sh).
+    "python-xlib==0.33",
     "pixelflux",
     "pcmflux",
     "xkbcommon",
