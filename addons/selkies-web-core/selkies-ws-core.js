@@ -726,6 +726,8 @@ function sendResolutionToServer(width, height) {
   if (realHeight > 4080) realHeight = 4080;
   if (!window.is_manual_resolution_mode) {
     lastRequestedStream = { w: realWidth, h: realHeight };
+    // A new request may reconnect or reapply settings: send the DPI again.
+    sentStreamDpi = null;
   }
 
   const resString = `${realWidth}x${realHeight}`;
