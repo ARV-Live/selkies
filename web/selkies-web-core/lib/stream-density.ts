@@ -99,18 +99,46 @@ export function resolutionScalingDpi(width: number, height: number): number {
 export const STREAM_SIDE_CAP = 4080;
 
 /**
- * `width` x `height` scaled by one factor so that neither side exceeds `cap`,
- * floored to whole pixels; a size within the cap comes back as it is. Both
- * sides scale together, so the stream keeps the window's aspect ratio.
+ * The largest X screen a goIRL desktop has, in stream pixels. The NVIDIA
+ * driver caps the screen of a headless datacenter GPU (T4) at 2560x1600
+ * whatever the X configuration asks for, and the server cannot resize past
+ * it: the request fails and the stream stays at its old size. A larger
+ * window asks for its own aspect ratio scaled down under this limit, and the
+ * page scales the smaller stream up to fill the window.
+ */
+export const SCREEN_MAX_WIDTH = 2560;
+/** The height counterpart of `SCREEN_MAX_WIDTH`. */
+export const SCREEN_MAX_HEIGHT = 1600;
+
+/**
+ * `width` x `height` scaled by one factor so that neither side exceeds the
+ * stream's limits (`STREAM_SIDE_CAP`, `SCREEN_MAX_WIDTH`, `SCREEN_MAX_HEIGHT`),
+ * floored to whole pixels; a size within them comes back as it is. Both sides
+ * scale together, so the stream keeps the window's aspect ratio.
  * @param width
  * @param height
- * @param cap The largest side, in the same units as the size.
+ * @param unit Stream pixels per unit of the size: 1 for a size in stream
+ *   pixels, `1 / dpr` for a size in CSS pixels.
  * @returns The width and the height.
  */
-export function capStreamSize(width: number, height: number, cap: number = STREAM_SIDE_CAP): [number, number] {
-  const scale = Math.min(1, cap / width, cap / height);
+export function capStreamSize(width: number, height: number, unit: number = 1): [number, number] {
+  const maxWidth = Math.min(STREAM_SIDE_CAP, SCREEN_MAX_WIDTH) * unit;
+  const maxHeight = Math.min(STREAM_SIDE_CAP, SCREEN_MAX_HEIGHT) * unit;
+  const scale = Math.min(1, maxWidth / width, maxHeight / height);
   if (!(scale < 1)) return [width, height];
   return [Math.floor(width * scale), Math.floor(height * scale)];
+}
+
+/**
+ * Whether `capStreamSize` would scale `width` x `height` down.
+ * @param width
+ * @param height
+ * @param unit As for `capStreamSize`.
+ * @returns True when the size exceeds the stream's limits.
+ */
+export function streamSizeCapped(width: number, height: number, unit: number = 1): boolean {
+  const [cappedWidth, cappedHeight] = capStreamSize(width, height, unit);
+  return cappedWidth !== width || cappedHeight !== height;
 }
 
 /** The stream box `publishedScale` measures. */

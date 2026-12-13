@@ -1,0 +1,246 @@
+/*
+ * This Source Code Form is subject to the terms of the Mozilla Public
+ * License, v. 2.0. If a copy of the MPL was not distributed with this
+ * file, You can obtain one at https://mozilla.org/MPL/2.0/.
+ */
+
+/* goIRL skin: the goIRL dashboard's design system ("Signalweg") laid over the
+   kit's tokens (index.css) and the sidebar's own palette (sidebar.css).
+   Neutral greys stepped ground -> surface -> raised, one cyan signal color,
+   Inter, 6px corners, flat hairline borders.
+
+   Kept in its own file so an upstream merge rarely touches it. Every rule is
+   prefixed with `html:root`, which outranks the upstream rules it overrides
+   whatever order the bundler emits the sheets in. */
+
+html:root {
+  --radius: 0.375rem;
+  --background: #f4f4f5;
+  --foreground: #212124;
+  --card: #ffffff;
+  --card-foreground: #212124;
+  --popover: #ffffff;
+  --popover-foreground: #212124;
+  --background-solid: #f4f4f5;
+  --card-solid: #ffffff;
+  --popover-solid: #ffffff;
+  --primary: #0a7489;
+  --primary-foreground: #ffffff;
+  --primary-text: #0a7489;
+  --primary-hover: #086276;
+  --secondary: #ededef;
+  --secondary-foreground: #0b0b0c;
+  --muted: #ededef;
+  --muted-foreground: #5b5b62;
+  --accent: #ededef;
+  --accent-foreground: #0b0b0c;
+  --destructive: #c4162a;
+  --destructive-foreground: #c4162a;
+  --border: #d9d9dc;
+  --input: #7f7f86;
+  --range-track: #7f7f86;
+  --ring: #0a7489;
+  --chart-1: #0596b0;
+  --chart-2: #6250d6;
+  --stat-series-1: #0596b0;
+  --stat-series-2: #6250d6;
+  --stat-good: #0a7d58;
+  --stat-warn: #8a5a00;
+  --sidebar: #ffffff;
+  --sidebar-foreground: #212124;
+  --sidebar-primary: #0a7489;
+  --sidebar-primary-foreground: #ffffff;
+  --sidebar-accent: #ededef;
+  --sidebar-accent-foreground: #0b0b0c;
+  --sidebar-border: #d9d9dc;
+  --sidebar-ring: #0a7489;
+  --gamepad-canvas: #ffffff;
+  --gamepad-shell-fill: #d9d9dc;
+  --gamepad-shell-stroke: #7f7f86;
+  --gamepad-pad-fill: #0596b0;
+  --gamepad-pad-stroke: #0a7489;
+  --gamepad-pad-pressed-fill: #075566;
+  --gamepad-stick-base-fill: #a6d3dd;
+  --gamepad-stick-top-fill: #6250d6;
+  --gamepad-stick-top-stroke: #4b3cb0;
+}
+
+html:root.dark {
+  --background: #0b0b0c;
+  --foreground: #d5d5d8;
+  --card: #121214;
+  --card-foreground: #d5d5d8;
+  --popover: #121214;
+  --popover-foreground: #d5d5d8;
+  --background-solid: #0b0b0c;
+  --card-solid: #121214;
+  --popover-solid: #121214;
+  --primary: #11adc9;
+  --primary-foreground: #0b0b0c;
+  --primary-text: #11adc9;
+  --primary-hover: #3fc1d9;
+  --secondary: #1b1b1e;
+  --secondary-foreground: #f5f5f6;
+  --muted: #1b1b1e;
+  --muted-foreground: #929298;
+  --accent: #1b1b1e;
+  --accent-foreground: #f5f5f6;
+  --destructive: #ff4d5e;
+  --destructive-foreground: #ff4d5e;
+  --border: #2c2c30;
+  --input: #68686f;
+  --range-track: #68686f;
+  --ring: #11adc9;
+  --chart-1: #0fa2bd;
+  --chart-2: #9085e9;
+  --stat-series-1: #0fa2bd;
+  --stat-series-2: #9085e9;
+  --stat-good: #2bd99f;
+  --stat-warn: #ffb020;
+  --sidebar: #121214;
+  --sidebar-foreground: #d5d5d8;
+  --sidebar-primary: #11adc9;
+  --sidebar-primary-foreground: #0b0b0c;
+  --sidebar-accent: #1b1b1e;
+  --sidebar-accent-foreground: #f5f5f6;
+  --sidebar-border: #2c2c30;
+  --sidebar-ring: #11adc9;
+  --gamepad-canvas: #0b0b0c;
+  --gamepad-shell-fill: #1b1b1e;
+  --gamepad-shell-stroke: #2c2c30;
+  --gamepad-pad-fill: #0e98b1;
+  --gamepad-pad-stroke: #3fc1d9;
+  --gamepad-pad-pressed-fill: #3fc1d9;
+  --gamepad-stick-base-fill: #12444e;
+  --gamepad-stick-top-fill: #9085e9;
+  --gamepad-stick-top-stroke: #b3abf2;
+}
+
+html:root ::selection {
+  background: rgb(17 173 201 / 0.32);
+}
+
+html:root body {
+  font-feature-settings: "cv11", "ss01";
+  caret-color: var(--primary);
+}
+
+/* The sidebar layout's own palette (sidebar.css), dark. */
+html:root .sidebar,
+html:root .stream-strip,
+html:root .sidebar-skin,
+html:root[data-layout="default"] [data-slot="dialog-content"] {
+  --sk-accent: #11adc9;
+  --sk-accent-strong: #3fc1d9;
+  --sk-accent-text: #11adc9;
+  --sk-accent-text-strong: #3fc1d9;
+  --sk-accent-soft: rgb(17 173 201 / 0.12);
+  --sk-accent-border: rgb(17 173 201 / 0.45);
+  --sk-violet: #9085e9;
+  --sk-wordmark-from: #f5f5f6;
+  --sk-wordmark-to: #f5f5f6;
+  --sk-surface-solid: #121214;
+  --sk-surface-alt-solid: #1b1b1e;
+  --sk-surface-inset-solid: #0b0b0c;
+  --sk-border-soft: #2c2c30;
+  --sk-border-strong: #68686f;
+  --sk-item-bg-hover: #1b1b1e;
+  --sk-text: #d5d5d8;
+  --sk-text-muted: #929298;
+  --sk-button-bg: #11adc9;
+  --sk-button-text: #0b0b0c;
+  --sk-button-hover-bg: #3fc1d9;
+  --sk-focus-ring: 0 0 0 2px var(--sk-accent);
+  --sk-shadow: rgb(0 0 0 / 0.65);
+  --stat-series-1: #0fa2bd;
+  --stat-series-2: #9085e9;
+  --stat-good: #2bd99f;
+  --stat-warn: #ffb020;
+}
+
+/* The sidebar layout's own palette, light. */
+html:root:not(.dark) .sidebar,
+html:root:not(.dark) .sidebar-skin,
+html:root:not(.dark)[data-layout="default"] [data-slot="dialog-content"] {
+  --sk-accent: #0a7489;
+  --sk-accent-strong: #086276;
+  --sk-accent-text: #0a7489;
+  --sk-accent-text-strong: #075566;
+  --sk-accent-soft: rgb(10 116 137 / 0.1);
+  --sk-accent-border: rgb(10 116 137 / 0.4);
+  --sk-violet: #6250d6;
+  --sk-wordmark-from: #0b0b0c;
+  --sk-wordmark-to: #0b0b0c;
+  --sk-surface-solid: #ffffff;
+  --sk-surface-alt-solid: #f4f4f5;
+  --sk-surface-inset-solid: #ffffff;
+  --sk-border-soft: #d9d9dc;
+  --sk-border-strong: #7f7f86;
+  --sk-item-bg-hover: #ededef;
+  --sk-text: #212124;
+  --sk-text-muted: #5b5b62;
+  --sk-button-bg: #0a7489;
+  --sk-button-text: #ffffff;
+  --sk-button-hover-bg: #086276;
+  --sk-shadow: rgb(20 20 24 / 0.12);
+  --stat-series-1: #0596b0;
+  --stat-series-2: #6250d6;
+  --stat-good: #0a7d58;
+  --stat-warn: #8a5a00;
+}
+
+/* The dashboard's typeface instead of the system font the sidebar names. */
+html:root .sidebar,
+html:root .sidebar-skin {
+  font-family: "Inter Variable", "Inter", ui-sans-serif, system-ui, sans-serif;
+  font-feature-settings: "cv11", "ss01";
+}
+
+/* The stream figures sit over the desktop all the time, so they stay small
+   and quiet: a compact translucent chip that lets the pointer through. */
+html:root .stream-strip {
+  top: 6px;
+  gap: 2px 10px;
+  padding: 3px 8px;
+  border: 1px solid rgb(255 255 255 / 0.06);
+  border-radius: 6px;
+  background: rgb(11 11 12 / 0.5);
+  color: #d5d5d8;
+  font-size: 11px;
+  opacity: 0.75;
+}
+html:root .stream-strip-figure b {
+  font-size: 11px;
+  font-weight: 600;
+}
+html:root .stream-strip-figure small {
+  font-size: 9px;
+  opacity: 0.7;
+}
+html:root[data-translucency="2"] .stream-strip { background: rgb(11 11 12 / 0.4); }
+html:root[data-translucency="3"] .stream-strip { background: rgb(11 11 12 / 0.3); }
+
+/* The dashboard's typographic rules: sentence-case labels without tracking,
+   panel titles at medium weight, a plain heading color for the drawer title. */
+html:root .sidebar-section-header h3,
+html:root .sidebar-section-link h3 {
+  font-size: 13px;
+  font-weight: 500;
+  text-transform: none;
+  letter-spacing: 0;
+}
+html:root .sidebar :is(.stream-row-label, .stream-graph-label, .stream-meter-label) {
+  text-transform: none;
+  letter-spacing: 0;
+}
+html:root .sidebar h2 {
+  font-size: 16px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+}
+
+/* The dashboard's 6px corner for the drawer's sections. */
+html:root .sidebar .sidebar-section { border-radius: 6px; }
+
+/* The citation stays, quietly, in the muted text color. */
+html:root .sidebar a.cite-link { color: var(--sk-text-muted); }

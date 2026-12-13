@@ -88,7 +88,7 @@ import { WebRTCClient } from "./lib/webrtc.ts";
 import { WebRTCSignaling } from "./lib/signaling.ts";
 import { Input, slotList, slotPlayerIndex } from "./lib/input.ts";
 import { publishViewerGrants } from "./lib/viewer-grants.ts";
-import { streamDensity as streamDensityOf, autoScalingDpi, resolutionScalingDpi, publishedScale, capStreamSize, STREAM_SIDE_CAP } from "./lib/stream-density.ts";
+import { streamDensity as streamDensityOf, autoScalingDpi, resolutionScalingDpi, publishedScale, capStreamSize } from "./lib/stream-density.ts";
 import { createClipboardSync, createClipboardGestures, createDeferredClipboardWriter, createIncomingClipboard, createLocalClipboardSender, createTaggedClipboardFetch, clipboardPreviewMessage, reencodeBlobAsPng, localClipboardBlocker, digestedPayload } from "./lib/clipboard-sync.ts";
 import { createFileUploader } from "./lib/file-upload.ts";
 import { ClipboardWorkerBridge, sendClipboardChunked } from './lib/clipboard-worker-bridge.ts';
@@ -1715,8 +1715,8 @@ export default function webrtc(): {initialize: () => void, cleanup: () => void} 
 	 * A manual resolution is the exact framebuffer and is not multiplied by the
 	 * device pixel ratio, or a HiDPI toggle would swing it between 1x and 2x;
 	 * an auto resolution is CSS pixels times dpr unless CSS scaling is on. Both
-	 * scaled down, both sides together, until neither exceeds STREAM_SIDE_CAP
-	 * (4080), so a dpr-2 4K fullscreen never asks for a 7680-wide framebuffer
+	 * scaled down, both sides together, until neither exceeds the stream limits
+	 * (4080 a side, 2560x1600 for the X screen), so a dpr-2 4K fullscreen never asks for a 7680-wide framebuffer
 	 * and keeps its aspect ratio.
 	 * @param width
 	 * @param height
@@ -1808,7 +1808,7 @@ export default function webrtc(): {initialize: () => void, cleanup: () => void} 
 		const dpr = streamDensity();
 		appliedStreamDensity = dpr;
 		if (input && input.setStreamDensity) input.setStreamDensity(dpr);
-		windowResolution = capStreamSize(windowResolution[0], windowResolution[1], STREAM_SIDE_CAP / dpr);
+		windowResolution = capStreamSize(windowResolution[0], windowResolution[1], 1 / dpr);
 		sendResolutionToServer(windowResolution[0], windowResolution[1]);
 		resetToWindowResolution(windowResolution[0], windowResolution[1]);
 	}

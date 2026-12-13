@@ -224,7 +224,7 @@ export function DashboardProvider({ children }: { children: React.ReactNode }) {
     const mirrored = window.selkiesViewerGrants;
     return isViewerGrants(mirrored) ? mirrored : NO_GRANTS;
   });
-  const [statsOpen, setStatsOpenState] = React.useState(() => localStorage.getItem(getPrefixedKey("stats_strip")) === "true");
+  const [statsOpen, setStatsOpenState] = React.useState(() => localStorage.getItem(getPrefixedKey("stats_strip")) !== "false");
   const [printJobCount, setPrintJobCount] = React.useState(() => getPrintJobs().length);
   const [heldKeys, setHeldKeys] = React.useState<HeldKeys>({ Control: false, Alt: false, Meta: false });
   const [userChords, setUserChords] = React.useState<string[]>(() => readUserChords(localStorage, getPrefixedKey(USER_CHORDS_KEY)));

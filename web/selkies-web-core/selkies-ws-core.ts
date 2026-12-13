@@ -128,7 +128,7 @@ import {
   digestedPayload
 } from './lib/clipboard-sync.ts';
 import { ClipboardWorkerBridge, sendClipboardChunked } from './lib/clipboard-worker-bridge.ts';
-import { streamDensity as streamDensityOf, autoScalingDpi, resolutionScalingDpi, publishedScale, capStreamSize, STREAM_SIDE_CAP } from './lib/stream-density.ts';
+import { streamDensity as streamDensityOf, autoScalingDpi, resolutionScalingDpi, publishedScale, capStreamSize, streamSizeCapped } from './lib/stream-density.ts';
 import {
   createFileUploader
 } from './lib/file-upload.ts';
@@ -3988,7 +3988,7 @@ function sendResolutionToServer(width: number, height: number): void {
 
   // A capped request no longer equals the CSS size times the density, so the
   // realized size counts as a divergence for it.
-  const capped = realWidth > STREAM_SIDE_CAP || realHeight > STREAM_SIDE_CAP;
+  const capped = streamSizeCapped(realWidth, realHeight);
   if (capped) {
     [realWidth, realHeight] = capStreamSize(realWidth, realHeight).map(alignResolution);
   }
@@ -5135,16 +5135,25 @@ const initializeInput = (): void => {
     const dpr = streamDensity();
     appliedStreamDensity = dpr;
     if (inputInstance && inputInstance.setStreamDensity) inputInstance.setStreamDensity(dpr);
-    if (evenWidth * dpr > STREAM_SIDE_CAP || evenHeight * dpr > STREAM_SIDE_CAP) {
-        [evenWidth, evenHeight] = capStreamSize(evenWidth, evenHeight, STREAM_SIDE_CAP / dpr).map(alignResolution);
-    }
-
     if (evenWidth <= 0 || evenHeight <= 0) {
       console.warn(`handleResizeUI: Calculated invalid dimensions (${evenWidth}x${evenHeight}). Skipping resize send.`);
       return;
     }
 
     clearAllVncStripeDecoders();
+    if (streamSizeCapped(evenWidth, evenHeight, 1 / dpr)) {
+        // A window larger than the stream's limits keeps its whole box: the
+        // server is asked for the window's aspect ratio scaled down under
+        // them (sendResolutionToServer caps it the same way), and the
+        // smaller stream is scaled up to fill the window. Input maps through
+        // the canvas box while the stream diverges from CSS times density.
+        const [streamWidth, streamHeight] = capStreamSize(
+            alignResolution(evenWidth * dpr), alignResolution(evenHeight * dpr)).map(alignResolution);
+        window.streamResolutionDiverged = true;
+        sendResolutionToServer(evenWidth, evenHeight);
+        applyManualCanvasStyle((streamWidth + 0.5) / dpr, (streamHeight + 0.5) / dpr, true);
+        return;
+    }
     window.streamResolutionDiverged = false;
     sendResolutionToServer(evenWidth, evenHeight);
     resetCanvasStyle(evenWidth, evenHeight);

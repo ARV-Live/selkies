@@ -11,6 +11,8 @@
 @import "tw-animate-css";
 @import "./shadcn-tailwind.css";
 @import "@fontsource-variable/inter";
+/* goIRL: the dashboard design system over the kit tokens (goirl-theme.css). */
+@import "./goirl-theme.css";
 
 @custom-variant dark (&:is(.dark *));
 
