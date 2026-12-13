@@ -80,6 +80,16 @@ let vncStripeDecoders = {};
 let wakeLockSentinel = null;
 let currentEncoderMode = 'x264enc-stiped';
 let useCssScaling = false;
+// The server may stream fewer pixels than this client asked for: a GPU without
+// a display engine caps the X screen (NVIDIA datacenter cards at 2560x1600),
+// and the server then shrinks the requested size proportionally. The canvas
+// then holds the stream's pixels and CSS scales it up to the window, the same
+// way manual mode's "scale locally" does, and the DPI follows the factor so
+// the desktop does not come out larger than the browser's own scaling.
+window.selkies_stream_scaled = false;
+let lastRequestedStream = null; // {w, h}: physical pixels last sent with "r,"
+let serverStream = null;        // {w, h}: last stream_resolution while scaled
+let sentStreamDpi = null;
 let trackpadMode = false;
 let scalingDPI = 96;
 let antiAliasingEnabled = true;
@@ -714,6 +724,9 @@ function sendResolutionToServer(width, height) {
 
   if (realWidth > 4080) realWidth = 4080;
   if (realHeight > 4080) realHeight = 4080;
+  if (!window.is_manual_resolution_mode) {
+    lastRequestedStream = { w: realWidth, h: realHeight };
+  }
 
   const resString = `${realWidth}x${realHeight}`;
   console.log(`Sending resolution to server: ${resString}, DisplayID: ${displayId}, Manual Mode: ${window.is_manual_resolution_mode}, Pixel Ratio Used: ${dprUsed}, useCssScaling: ${useCssScaling}`);
@@ -806,8 +819,85 @@ function applyManualCanvasStyle(targetWidth, targetHeight, scaleToFit) {
   }
 }
 
+function applyScaledStreamStyle() {
+  if (!canvas || !canvas.parentElement || !serverStream) return;
+  const container = canvas.parentElement;
+  const containerWidth = container.clientWidth;
+  const containerHeight = container.clientHeight;
+  if (containerWidth <= 0 || containerHeight <= 0) return;
+
+  if (canvas.width !== serverStream.w || canvas.height !== serverStream.h) {
+    canvas.width = serverStream.w;
+    canvas.height = serverStream.h;
+  }
+  const streamAspect = serverStream.w / serverStream.h;
+  let cssWidth, cssHeight;
+  if (streamAspect > containerWidth / containerHeight) {
+    cssWidth = containerWidth;
+    cssHeight = containerWidth / streamAspect;
+  } else {
+    cssHeight = containerHeight;
+    cssWidth = containerHeight * streamAspect;
+  }
+  const left = `${(containerWidth - cssWidth) / 2}px`;
+  const top = `${(containerHeight - cssHeight) / 2}px`;
+  for (const el of [canvas, document.getElementById('overlayInput')]) {
+    if (!el) continue;
+    el.style.position = 'absolute';
+    el.style.width = `${cssWidth}px`;
+    el.style.height = `${cssHeight}px`;
+    el.style.left = left;
+    el.style.top = top;
+  }
+  canvas.style.objectFit = 'contain';
+  canvas.style.display = 'block';
+  updateCanvasImageRendering();
+  console.log(`Scaled stream ${serverStream.w}x${serverStream.h} to CSS ${cssWidth.toFixed(1)}x${cssHeight.toFixed(1)}`);
+  if (window.webrtcInput && typeof window.webrtcInput.resize === 'function') {
+    window.webrtcInput.resize();
+  }
+}
+
+// The DPI the desktop should use for the stream as it is shown: the user's
+// setting (already scaled by devicePixelRatio) times stream/requested.
+function sendStreamDpi(factor) {
+  const dpi = Math.max(48, Math.round(scalingDPI * factor));
+  if (dpi === sentStreamDpi) return;
+  if (websocket && websocket.readyState === WebSocket.OPEN) {
+    websocket.send(`s,${dpi}`);
+    sentStreamDpi = dpi;
+    console.log(`Stream scaled by ${factor.toFixed(3)}: sent DPI ${dpi}`);
+  }
+}
+
+function handleServerStreamSize(width, height) {
+  if (isSharedMode || window.is_manual_resolution_mode || !lastRequestedStream) return;
+  const w = roundDownToEven(width);
+  const h = roundDownToEven(height);
+  if (w <= 0 || h <= 0) return;
+  const scaled = w < lastRequestedStream.w || h < lastRequestedStream.h;
+  if (scaled) {
+    window.selkies_stream_scaled = true;
+    serverStream = { w, h };
+    applyScaledStreamStyle();
+    sendStreamDpi(Math.min(w / lastRequestedStream.w, h / lastRequestedStream.h));
+  } else if (window.selkies_stream_scaled) {
+    window.selkies_stream_scaled = false;
+    serverStream = null;
+    const dpr = useCssScaling ? 1 : (window.devicePixelRatio || 1);
+    resetCanvasStyle(lastRequestedStream.w / dpr, lastRequestedStream.h / dpr);
+    sendStreamDpi(1);
+  }
+}
+
 function resetCanvasStyle(streamWidth, streamHeight) {
   if (!canvas) return;
+  if (window.selkies_stream_scaled && serverStream && !window.is_manual_resolution_mode && !isSharedMode) {
+    // Keep the scaled view until the server reports the size for the new
+    // request; a 1:1 reset in between shows the stream in a corner.
+    applyScaledStreamStyle();
+    return;
+  }
   if (streamWidth <= 0 || streamHeight <= 0) {
     console.warn(`Cannot reset canvas style: Invalid stream dimensions ${streamWidth}x${streamHeight}`);
     return;
@@ -3614,6 +3704,8 @@ function initWebsockets() {
                  console.warn(`Shared mode: Received invalid stream_resolution dimensions: ${obj.width}x${obj.height}`);
                }
              }
+           } else {
+             handleServerStreamSize(parseInt(obj.width, 10), parseInt(obj.height, 10));
            }
          } else {
             console.warn(`Unexpected JSON message type:`, obj.type, obj);
