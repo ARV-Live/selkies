@@ -45,8 +45,11 @@ mkdir -p "${STAGE}"
 python3 -m venv "${STAGE}/venv"
 "${STAGE}/venv/bin/pip" install --no-cache-dir --upgrade pip setuptools wheel
 
-# 2. Install the selkies wheel produced earlier in the workflow.
-"${STAGE}/venv/bin/pip" install --no-cache-dir /work/bundle-stage/wheel/*.whl
+# 2. Install the selkies wheel produced earlier in the workflow, pinned to
+#    constraints.txt: an unpinned install picks up whatever is newest on the
+#    day of the release (v1.0.2 got pixelflux/pcmflux 2.x).
+"${STAGE}/venv/bin/pip" install --no-cache-dir -c /work/addons/portable/constraints.txt /work/bundle-stage/wheel/*.whl
+"${STAGE}/venv/bin/pip" freeze
 
 # 2b. The selkies-project fork of python-xlib that selkies used to pin is
 #     gone. Its only difference from PyPI 0.33: the RandR error classes
