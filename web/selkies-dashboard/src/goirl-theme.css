@@ -242,5 +242,14 @@ html:root .sidebar h2 {
 /* The dashboard's 6px corner for the drawer's sections. */
 html:root .sidebar .sidebar-section { border-radius: 6px; }
 
-/* The citation stays, quietly, in the muted text color. */
-html:root .sidebar a.cite-link { color: var(--sk-text-muted); }
+/* A wider drawer than upstream's 280px: room for the labels and sliders. */
+html:root .sidebar { width: 320px; }
+
+/* The credit to Selkies (CreditLink): small and muted, underlined on hover. */
+html:root a.credit-link {
+  color: var(--sk-text-muted, var(--muted-foreground));
+  font-size: 11px;
+  text-decoration: none;
+  opacity: 0.8;
+}
+html:root a.credit-link:hover { text-decoration: underline; text-underline-offset: 2px; opacity: 1; }
