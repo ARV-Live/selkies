@@ -1676,7 +1676,7 @@ export class Input {
             this.y = Math.round(movementY_logical * dpr_for_input_coords);
 
         } else if (event.type === 'mousemove' || event.type === 'pointermove') {
-             if ((window.is_manual_resolution_mode || this.isSharedMode) && canvas) {
+             if ((window.is_manual_resolution_mode || this.isSharedMode || window.selkies_stream_scaled) && canvas) {
                 const canvasRect = canvas.getBoundingClientRect(); // CSS logical size
                 if (canvasRect.width > 0 && canvasRect.height > 0 && canvas.width > 0 && canvas.height > 0) {
                     const mouseX_on_canvas_logical_css = event.clientX - canvasRect.left;
@@ -1899,7 +1899,7 @@ export class Input {
         const dpr_for_input_coords = this.useCssScaling ? 1 : client_dpr;
         let canvas = document.getElementById('videoCanvas');
 
-        if ((window.is_manual_resolution_mode || this.isSharedMode) && canvas) {
+        if ((window.is_manual_resolution_mode || this.isSharedMode || window.selkies_stream_scaled) && canvas) {
             const canvasRect = canvas.getBoundingClientRect(); // CSS logical size
             if (canvasRect.width > 0 && canvasRect.height > 0 && canvas.width > 0 && canvas.height > 0) {
                 const touchX_on_canvas_logical_css = touchPoint.clientX - canvasRect.left;
